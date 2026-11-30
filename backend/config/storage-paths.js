@@ -2,6 +2,7 @@ import "./load-env.js";
 import path from "path";
 import fs from "fs-extra";
 import os from "os";
+import {fileURLToPath} from "node:url";
 import { libraryRelativePath } from "../utils/exported-filename.js";
 
 /**
@@ -130,4 +131,8 @@ export async function ensureRoots() {
   await ensureWritable(getLocalRoot(), "localRoot");
   await ensureWritable(getExportRoot(), "exportRoot");
   await ensureWritable(getLibraryRoot(), "libraryRoot");
+}
+
+export function getAlbumMetadataRoot() {
+  return process.env.PF_ALBUM_METADATA_ROOT ? path.resolve(process.env.PF_ALBUM_METADATA_ROOT) : fileURLToPath(new URL('../data/', import.meta.url));
 }

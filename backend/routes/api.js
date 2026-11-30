@@ -2,10 +2,10 @@
 
 import express from "express";
 import path from "path";
-import fs from "fs-extra";
 import { fileURLToPath } from "url";
 import {
   getAlbumImagesDir,
+  getAlbumMetadataRoot,
   getExportBase,
   getLibraryRoot,
 } from "../config/storage-paths.js";
@@ -71,14 +71,7 @@ apiRouter.post("/albums/:albumUUID/export-all", exportAll);
 apiRouter.post("/albums/:albumUUID/refresh", async (req, res) => {
   try {
     const { albumUUID } = req.params;
-    const albumDir = path.join(
-      __dirname,
-      "..",
-      "..",
-      "data",
-      "albums",
-      albumUUID,
-    );
+    const albumDir = path.join(getAlbumMetadataRoot(), 'albums', albumUUID);
     const photosPath = path.join(albumDir, "photos.json");
     const imagesDir = getAlbumImagesDir(albumUUID);
     const legacyImagesDir = path.join(albumDir, "images");
@@ -95,20 +88,12 @@ apiRouter.post("/albums/:albumUUID/refresh", async (req, res) => {
     );
     const osxphotosPath = path.join(venvDir, "bin", "osxphotos");
 
-    if (await fs.pathExists(photosPath)) {
-      await fs.remove(photosPath);
-    }
-    if (await fs.pathExists(imagesDir)) {
-      await fs.remove(imagesDir);
-    }
-    if (await fs.pathExists(legacyImagesDir)) {
-      await fs.remove(legacyImagesDir);
-    }
-
     await ensureAlbumPrepared({
       albumUUID,
       albumDir,
       photosJSON: photosPath,
+      refreshLibrary: true,
+      refresh: true,
       imagesDir,
       legacyImagesDir,
       exportBase,

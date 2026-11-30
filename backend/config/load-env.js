@@ -5,7 +5,8 @@ import dotenv from "dotenv";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const envCandidates = [
+// An explicit profile isolates an installed checkout during synthetic evaluation.
+const envCandidates = process.env.PF_ENV_FILE ? [path.resolve(process.env.PF_ENV_FILE)] : [
   path.resolve(__dirname, "..", ".env"),
   path.resolve(__dirname, "..", "..", ".env"),
 ];

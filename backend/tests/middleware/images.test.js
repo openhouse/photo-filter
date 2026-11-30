@@ -67,7 +67,7 @@ describe("images middleware", () => {
       });
 
     expect(res.status).toBe(200);
-    expect(res.headers["cache-control"]).toContain("immutable");
+    expect(res.headers["cache-control"]).toContain("no-cache");
     expect(res.headers).toHaveProperty("etag");
     expect(res.body.toString()).toBe("image-bytes");
     expect(logger.info).toHaveBeenCalledWith(

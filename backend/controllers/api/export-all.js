@@ -1,3 +1,4 @@
+import { getAlbumMetadataRoot } from '../../config/storage-paths.js';
 import path from "path";
 import fs from "fs-extra";
 import { fileURLToPath } from "url";
@@ -10,8 +11,8 @@ import {
 } from "../../config/storage-paths.js";
 import { buildExportedFilename } from "../../utils/exported-filename.js";
 import { ensureAlbumPrepared } from "../../utils/prepare-album.js";
-import { ensureAlbumImageMaterialized } from "../../utils/materialize-album-image.js";
-import { cloneFile } from "../../utils/clone-file.js";
+import {albumSources} from "../../utils/materialize-album-image.js";
+import {exportCounts, exportOptions, countAttempt, exportResponse, copyAlbumSelection, albumImage} from "../../utils/export-copies.js";
 import { getCloneConcurrency } from "../../config/concurrency.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -23,7 +24,7 @@ export async function exportAll(req, res) {
     const { persons = [] } = req.body || {};
 
     await ensureRoots();
-    const dataDir = path.join(__dirname, "..", "..", "data");
+    const dataDir = getAlbumMetadataRoot();
     const albumDir = path.join(dataDir, "albums", albumUUID);
     const photosJSON = path.join(albumDir, "photos.json");
     const imagesDir = getAlbumImagesDir(albumUUID);
@@ -44,18 +45,22 @@ export async function exportAll(req, res) {
     );
     const osxphotos = path.join(venvDir, "bin", "osxphotos");
 
-    await ensureAlbumPrepared({
-      albumUUID,
-      albumDir,
-      photosJSON,
-      imagesDir,
-      legacyImagesDir,
-      exportBase,
-      libraryRoot,
-      python,
-      pyExport,
-      osxphotos,
-    });
+    const options = exportOptions(req.body);
+    if (!(await fs.pathExists(photosJSON))) {
+      await ensureAlbumPrepared({
+        ...options,
+        albumUUID,
+        albumDir,
+        photosJSON,
+        imagesDir,
+        legacyImagesDir,
+        exportBase,
+        libraryRoot,
+        python,
+        pyExport,
+        osxphotos,
+      });
+    }
 
     const photos = await fs.readJson(photosJSON);
     photos.forEach((photo) => {
@@ -75,70 +80,14 @@ export async function exportAll(req, res) {
     await fs.ensureDir(albumAllDir);
 
     const limit = pLimit(getCloneConcurrency());
-    const stats = {
-      total: 0,
-      cloned: 0,
-      skipped: 0,
-      missing: 0,
-      errors: 0,
-    };
-
-    await Promise.all(
-      filtered.map((photo) =>
-        limit(async () => {
-          if (!photo.exportedFilename) {
-            return;
-          }
-          stats.total += 1;
-          try {
-            const materialized = await ensureAlbumImageMaterialized({
-              albumUUID,
-              exportedName: photo.exportedFilename,
-              imagesDir,
-              logger: console,
-            });
-            const src = materialized?.path || path.join(imagesDir, photo.exportedFilename);
-            const exists = await fs.pathExists(src);
-            if (!exists) {
-              stats.missing += 1;
-              console.warn("exportAll: source missing", {
-                albumUUID,
-                exportedName: photo.exportedFilename,
-              });
-              return;
-            }
-
-            const dest = path.join(albumAllDir, photo.exportedFilename);
-            if (await fs.pathExists(dest)) {
-              stats.skipped += 1;
-              return;
-            }
-
-            const method = await cloneFile(src, dest, {
-              logger: console,
-              skipIfExists: true,
-            });
-            if (method !== "skip") {
-              stats.cloned += 1;
-            } else {
-              stats.skipped += 1;
-            }
-          } catch (err) {
-            stats.errors += 1;
-            console.warn("exportAll: failed to clone", {
-              albumUUID,
-              exportedName: photo.exportedFilename,
-              error: err?.message,
-            });
-          }
-        }),
-      ),
-    );
-
-    return res.json({
-      message: `Exported ${filtered.length} photos to ${albumAllDir}`,
-      stats,
-    });
+    const stats = exportCounts();
+    const sources = await albumSources(filtered);
+    const context = {albumUUID, imagesDir, sources, ...options};
+    await Promise.all(filtered.map(photo => limit(() => countAttempt(stats, async () => {
+      const source = await albumImage(context, photo);
+      return copyAlbumSelection(source, path.join(albumAllDir, photo.exportedFilename), 'export-all/' + albumUUID, options);
+    }, photo.exportedFilename))));
+    return exportResponse(res, stats, albumAllDir);
   } catch (err) {
     console.error("exportAll error:", err);
     return res

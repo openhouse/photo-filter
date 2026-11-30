@@ -1,3 +1,6 @@
+import {albumSources} from '../../utils/materialize-album-image.js';
+import {exportOptions} from '../../utils/export-copies.js';
+import { getAlbumMetadataRoot } from '../../config/storage-paths.js';
 // backend/controllers/api/photos-controller.js
 //
 // Builds `exportedFilename` from the *same* micro-second timestamp that
@@ -66,7 +69,7 @@ export const getPhotosByAlbumData = async (req, res) => {
     const sortOrder = req.query.order || "desc";
 
     await ensureRoots();
-    const dataDir = path.join(__dirname, "..", "..", "data");
+    const dataDir = getAlbumMetadataRoot();
     const albumDir = path.join(dataDir, "albums", albumUUID);
     const photosJSON = path.join(albumDir, "photos.json");
     const imagesDir = getAlbumImagesDir(albumUUID);
@@ -138,7 +141,7 @@ export const getPhotosByAlbumData = async (req, res) => {
       });
     }
 
-    if (hasPhotos && wantsPrepare && albumStatus?.status !== "ready") {
+    if (hasPhotos && wantsPrepare && (albumStatus?.status !== "ready" || albumStatus.materializationVersion !== 1)) {
       albumStatus = await ensureAlbumPrepared({
         albumUUID,
         albumDir,
@@ -168,6 +171,18 @@ export const getPhotosByAlbumData = async (req, res) => {
       baseToActual.set(base.toLowerCase(), name);
     }
 
+    // Two Photos assets can share a timestamp and basename. Ask the producer
+    // index which exact path belongs to each one before returning their URLs.
+    const guesses = photos.map(buildExportedFilename);
+    const seen = new Set();
+    const duplicates = new Set();
+    for (const name of guesses) {
+      if (seen.has(name)) duplicates.add(name);
+      seen.add(name);
+    }
+    const ambiguous = photos.filter((photo, index) => duplicates.has(guesses[index]));
+    if (ambiguous.length) await albumSources(ambiguous);
+
     const personsMap = new Map(); // slug -> {id,name}
 
     photos.forEach((p) => {
@@ -178,7 +193,7 @@ export const getPhotosByAlbumData = async (req, res) => {
         ? exportedGuess.replace(/\.[^.]+$/, "")
         : `${formatPreciseTimestamp(p.date)}-${p.originalName}`;
       // Prefer the real file if we already exported it (any extension)
-      let actual = baseToActual.get(base.toLowerCase());
+      let actual = duplicates.has(exportedGuess) ? p.exportedFilename : baseToActual.get(base.toLowerCase());
       // Cheap fallbacks for common collision suffixes if needed:
       if (!actual) {
         actual =
@@ -254,7 +269,7 @@ export const prepareAlbumForExport = async (req, res) => {
   const albumUUID = req.params.albumUUID;
   try {
     await ensureRoots();
-    const dataDir = path.join(__dirname, "..", "..", "data");
+    const dataDir = getAlbumMetadataRoot();
     const albumDir = path.join(dataDir, "albums", albumUUID);
     const photosJSON = path.join(albumDir, "photos.json");
     const imagesDir = getAlbumImagesDir(albumUUID);
@@ -287,10 +302,14 @@ export const prepareAlbumForExport = async (req, res) => {
     };
 
     await writeStatus(albumUUID, exportBase, {
+      status: "running",
+      errorMessage: null,
+      finishedAt: null,
+      lastHeartbeatAt: new Date().toISOString(),
       lastRequestedAt: new Date().toISOString(),
     });
 
-    const job = ensureAlbumPrepared(context);
+    const job = ensureAlbumPrepared({...context, ...exportOptions(req.body), verifyImages: true});
     job.catch((err) => {
       console.error("prepareAlbumForExport error:", err);
     });

@@ -16,13 +16,13 @@ import {
 } from "./export-status.js";
 import { ensureLegacySymlink } from "./symlinks.js";
 import {
-  getLibraryPathForExportedName,
   getLibraryRoot,
 } from "../config/storage-paths.js";
 import { buildExportedFilename } from "./exported-filename.js";
-import { cloneFile } from "./clone-file.js";
+import {albumSources, ensureAlbumImageMaterialized} from "./materialize-album-image.js";
+import {exportCounts, countAttempt} from "./export-copies.js";
+import {randomUUID} from "node:crypto";
 import { getCloneConcurrency } from "../config/concurrency.js";
-import { resolveLibraryCandidate } from "./library-files.js";
 
 const CLONE_CONCURRENCY = getCloneConcurrency();
 
@@ -52,15 +52,18 @@ async function prepareAlbumInternal(context) {
   const status = await loadStatus(albumUUID, { exportBase, photosJSON });
   const hasPhotos = await fs.pathExists(photosJSON);
 
-  if (hasPhotos && status.status === "ready") {
-    return status;
-  }
-
-  if (hasPhotos && status.status !== "ready") {
-    return await writeStatus(albumUUID, exportBase, {
-      status: "ready",
-      finishedAt: status.finishedAt || new Date().toISOString(),
-    });
+  if (hasPhotos && !context.refreshLibrary) {
+    if (!context.refresh && !context.verifyImages && status.status === "ready" && status.materializationVersion === 1) return status;
+    // A cached metadata file may survive a failed export. Reconcile the
+    // canonical renditions before publishing a new ready status.
+    try {
+      const materialization = await syncAlbumImagesFromLibrary({...context, photos: await fs.readJson(photosJSON)});
+      return await writeStatus(albumUUID, exportBase, {status:"ready", materializationVersion:1,
+        materialization, finishedAt:new Date().toISOString(), errorMessage:null});
+    } catch (error) {
+      await writeStatus(albumUUID, exportBase, {status:"error", errorMessage:error.message, materialization:error.counts});
+      throw error;
+    }
   }
 
   const startedAt = new Date().toISOString();
@@ -192,6 +195,8 @@ async function prepareAlbumInternal(context) {
           photos,
           imagesDir,
           libraryRoot,
+          refresh: context.refresh,
+          policy: context.policy,
           logger: {
             info: (message, extra) =>
               logMessage(`${message} ${formatExtra(extra)}`),
@@ -221,6 +226,7 @@ async function prepareAlbumInternal(context) {
     const finalStatus = isEmptyExport ? "skipped-empty" : "ready";
     return await writeStatus(albumUUID, exportBase, {
       status: finalStatus,
+      materializationVersion: 1,
       finishedAt: completionTime,
       errorMessage: null,
       logPath: logPath || runningStatus.logPath,
@@ -235,6 +241,7 @@ async function prepareAlbumInternal(context) {
       status: "error",
       finishedAt: failureTime,
       errorMessage: err.message,
+      materialization: err.counts,
       logPath: runningStatus.logPath,
       lastProgressAt: failureTime,
       lastHeartbeatAt: failureTime,
@@ -262,9 +269,9 @@ async function prepareAlbumInternal(context) {
 
 export function ensureAlbumPrepared(context) {
   const { albumUUID } = context;
-  if (inFlight.has(albumUUID)) {
-    return inFlight.get(albumUUID);
-  }
+  const key = JSON.stringify([!!context.refreshLibrary, !!context.refresh, !!context.verifyImages, context.policy || null]);
+  const active = inFlight.get(albumUUID);
+  if (active) return active.key === key ? active.promise : active.promise.catch(() => {}).then(() => ensureAlbumPrepared(context));
   const promise = prepareAlbumInternal(context)
     .catch((err) => {
       // On failure, clear cache so next attempt can retry fresh
@@ -274,7 +281,7 @@ export function ensureAlbumPrepared(context) {
     .finally(() => {
       inFlight.delete(albumUUID);
     });
-  inFlight.set(albumUUID, promise);
+  inFlight.set(albumUUID, {key, promise});
   return promise;
 }
 
@@ -323,136 +330,23 @@ function startStatusHeartbeat(albumUUID, exportBase, intervalMs = 15000) {
   };
 }
 
-async function syncAlbumImagesFromLibrary({
-  albumUUID,
-  photos,
-  imagesDir,
-  libraryRoot = getLibraryRoot(),
-  logger = console,
-}) {
-  const expected = new Map();
-  for (const photo of photos) {
-    const exported = buildExportedFilename(photo);
-    if (!exported) continue;
-    expected.set(exported, getLibraryPathForExportedName(exported));
-  }
-
-  const keepNames = new Set(["uuids.txt"]);
-  const counters = { clone: 0, link: 0, copy: 0, missing: 0, errors: 0 };
+async function syncAlbumImagesFromLibrary({albumUUID, photos, imagesDir, refresh, policy, logger}) {
+  const sources = await albumSources(photos);
+  const counts = exportCounts();
   const limit = pLimit(CLONE_CONCURRENCY);
-  const tasks = [];
-  const manifestEntries = new Map();
-
-  for (const [exportedName, libraryPath] of expected) {
-    keepNames.add(exportedName);
-    const relative = path.relative(libraryRoot, libraryPath);
-    const manifestValue = relative ? toPosix(relative) : exportedName;
-    manifestEntries.set(exportedName, manifestValue);
-    tasks.push(
-      limit(async () => {
-        try {
-          const resolved = await resolveLibraryCandidate(
-            libraryPath,
-            exportedName,
-          );
-          if (!resolved) {
-            counters.missing += 1;
-            logger.warn?.("Library image missing", {
-              albumUUID,
-              exportedName,
-              libraryPath,
-            });
-            return;
-          }
-
-          const method = await cloneFile(
-            resolved,
-            path.join(imagesDir, exportedName),
-            {
-              logger,
-              skipIfExists: true,
-            },
-          );
-          if (typeof counters[method] === "number") {
-            counters[method] += 1;
-          }
-        } catch (err) {
-          counters.errors += 1;
-          logger.warn?.("Failed to materialize image", {
-            albumUUID,
-            exportedName,
-            error: err?.message,
-            code: err?.code,
-          });
-        }
-      }),
-    );
-  }
-
-  await Promise.all(tasks);
-
-  await writeManifest(imagesDir, manifestEntries, logger, albumUUID);
-
-  let existing = [];
+  const manifest = Object.create(null);
+  await Promise.all([...sources].map(([exportedName, source]) => limit(async () => {
+    if (source.entry) manifest[exportedName] = source.entry.relative;
+    await countAttempt(counts, async () => {
+      const album = await ensureAlbumImageMaterialized({albumUUID, exportedName, imagesDir, sources, refresh, policy, logger});
+      return album?.receipt;
+    }, exportedName);
+  })));
+  if (counts.errors || counts.missing) throw Object.assign(new Error('Album preparation incomplete: ' + JSON.stringify(counts)), {code:'EMATERIALIZE', counts});
+  const tmp = path.join(imagesDir, '.manifest-' + randomUUID() + '.tmp');
   try {
-    existing = await fs.readdir(imagesDir);
-  } catch (err) {
-    logger.warn?.("Failed to list album images", {
-      albumUUID,
-      imagesDir,
-      error: err?.message,
-    });
-  }
-
-  for (const name of existing) {
-    if (keepNames.has(name)) continue;
-    if (name === ".skipped-empty") continue;
-    if (name === "manifest.json") continue;
-    if (!/\.jpe?g$/i.test(name)) continue;
-    const target = path.join(imagesDir, name);
-    try {
-      await fs.remove(target);
-    } catch (err) {
-      logger.warn?.("Failed to remove stale image", {
-        albumUUID,
-        path: target,
-        error: err?.message,
-      });
-    }
-  }
-
-  return counters;
-}
-
-async function writeManifest(imagesDir, manifestEntries, logger, albumUUID) {
-  const manifestPath = path.join(imagesDir, "manifest.json");
-  if (!manifestEntries || manifestEntries.size === 0) {
-    await fs.remove(manifestPath).catch(() => {});
-    return;
-  }
-
-  const ordered = {};
-  for (const name of Array.from(manifestEntries.keys()).sort()) {
-    ordered[name] = manifestEntries.get(name);
-  }
-
-  try {
-    await fs.writeJson(manifestPath, ordered, { spaces: 2 });
-    logger.info?.("prepare-album: wrote manifest", {
-      albumUUID,
-      manifestPath,
-      entries: manifestEntries.size,
-    });
-  } catch (err) {
-    logger.warn?.("prepare-album: failed to write manifest", {
-      albumUUID,
-      manifestPath,
-      error: err?.message,
-    });
-  }
-}
-
-function toPosix(value) {
-  if (!value) return value;
-  return value.split(path.sep).join(path.posix.sep);
+    await fs.writeJson(tmp, manifest);
+    await fs.rename(tmp, path.join(imagesDir, 'manifest.json'));
+  } finally { await fs.remove(tmp); }
+  return counts;
 }

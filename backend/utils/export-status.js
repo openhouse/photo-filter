@@ -2,6 +2,9 @@
 
 import fs from "fs-extra";
 import path from "path";
+import { randomUUID } from "node:crypto";
+
+const pendingWrites = new Map();
 
 const statusCache = new Map();
 
@@ -208,20 +211,28 @@ export async function loadStatus(albumUUID, { exportBase, photosJSON }) {
     } catch (err) {
       console.warn(`Failed to read status for ${albumUUID}:`, err);
     }
-  } else if (photosJSON && (await fs.pathExists(photosJSON))) {
-    const ready = {
-      status: "ready",
-      finishedAt: new Date().toISOString(),
-    };
-    return await writeStatus(albumUUID, exportBase, ready);
+
   }
 
+  if (status.status === "ready" && status.materializationVersion !== 1) {
+    status = {...status, status:"needs-prep", previousStatus:"ready",
+      historicalMaterialization:status.materialization || null, materialization:null};
+  }
   const decorated = withDerivedStatus(status);
   setCached(albumUUID, decorated);
   return decorated;
 }
 
-export async function writeStatus(albumUUID, exportBase, updates) {
+export function writeStatus(albumUUID, exportBase, updates) {
+  const previous = pendingWrites.get(exportBase) || Promise.resolve();
+  const write = previous.catch(() => {}).then(() => persistStatus(albumUUID, exportBase, updates));
+  pendingWrites.set(exportBase, write);
+  return write.finally(() => {
+    if (pendingWrites.get(exportBase) === write) pendingWrites.delete(exportBase);
+  });
+}
+
+async function persistStatus(albumUUID, exportBase, updates) {
   const statusFile = statusPath(exportBase);
   await fs.ensureDir(exportBase);
   const current =
@@ -257,8 +268,14 @@ export async function writeStatus(albumUUID, exportBase, updates) {
   }
 
   const decorated = withDerivedStatus(next);
+  const temporary = statusFile + '.' + randomUUID() + '.tmp';
+  try {
+    await fs.writeJson(temporary, next, { spaces: 2 });
+    await fs.rename(temporary, statusFile);
+  } finally {
+    await fs.remove(temporary);
+  }
   setCached(albumUUID, decorated);
-  await fs.writeJson(statusFile, next, { spaces: 2 });
   return decorated;
 }
 

@@ -3,6 +3,7 @@
 import { spawn } from "child_process";
 import fs from "fs-extra";
 import path from "path";
+import { randomUUID } from "node:crypto";
 import { finished } from "stream/promises";
 
 const STDERR_TAIL_MAX = 256 * 1024; // 256 KiB
@@ -49,8 +50,7 @@ export async function runPythonScript(
   let tmpPath = null;
   if (streamStdout) {
     await fs.ensureDir(path.dirname(outputPath));
-    tmpPath = `${outputPath}.tmp`;
-    await fs.remove(tmpPath).catch(() => {});
+    tmpPath = `${outputPath}.${randomUUID()}.tmp`;
   }
 
   let logStream = providedLogStream || null;
@@ -205,7 +205,7 @@ export async function runPythonScript(
       if (code === 0) {
         try {
           if (tmpPath) {
-            await fs.move(tmpPath, outputPath, { overwrite: true });
+            await fs.rename(tmpPath, outputPath);
           }
           await closeOwnedLogStream().catch(() => {});
           resolveOnce({ logPath });

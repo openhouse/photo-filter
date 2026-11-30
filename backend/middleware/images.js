@@ -80,6 +80,7 @@ export function createImagesMiddleware({
       logger.warn?.("images: not found", { albumUUID, requestedName });
       return res.status(404).json({ error: "Image not found" });
     } catch (err) {
+      if (err.code === 'ERENDITIONCONFLICT') return res.status(409).json({error: err.message});
       logger.error?.("images: unexpected error", {
         albumUUID,
         requestedName,
@@ -97,10 +98,10 @@ async function applyCachingHeaders(res, fsClient, filePath) {
   try {
     stats = await fsClient.stat(filePath);
   } catch (err) {
-    res.set("Cache-Control", "public, max-age=31536000, immutable");
+    res.set("Cache-Control", "private, no-cache");
     return;
   }
-  res.set("Cache-Control", "public, max-age=31536000, immutable");
-  const etag = `"${stats.size}-${Math.floor(stats.mtimeMs)}"`;
+  res.set("Cache-Control", "private, no-cache");
+  const etag = `W/"${stats.ino}-${stats.size}-${stats.ctimeMs}"`;
   res.set("ETag", etag);
 }

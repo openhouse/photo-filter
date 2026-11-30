@@ -1,12 +1,12 @@
 # RFC 0009 — Independently editable album exports on APFS
 
-**Status** — Proposed. **Companion** — [Photo Select RFC 0015](https://github.com/openhouse/photo-select/blob/feature/open-weights/docs/rfcs/0015-apfs-clone-materialization.md).
+**Status** — Implemented on the paired application branches. **Companion** — [Photo Select RFC 0015](https://github.com/openhouse/photo-select/blob/feature/open-weights/docs/rfcs/0015-apfs-clone-materialization.md).
 
 ## What a curator should be able to do
 
 Export the same rendition of a photograph into two albums. Open either JPEG in Finder, edit it, and keep the canonical rendition and the other album intact. On one APFS volume, creating those two files should initially cost roughly the metadata for two directory entries and file records. New JPEG conversions, changed renditions and later edits can allocate real image data.
 
-## Where the current paths diverge
+## Evidence at proposal time
 
 | Path | Behavior at the proposal baseline |
 | --- | --- |
@@ -15,7 +15,7 @@ Export the same rendition of a photograph into two albums. Open either JPEG in F
 | [Export All](../backend/controllers/api/export-all.js) | A pre-existing destination increments `skipped`. Every non-skip success from the helper increments `cloned`, including a link or ordinary copy. |
 | [Top-N](../backend/controllers/api/export-top-n.js) | Score folders, each person's `_all`, and the album-wide `_all` use `fs.copy` on already-rendered album files. Each of these writes needs the same independently editable file contract. |
 
-## Proposed export contract
+## Implemented export contract
 
 1. Bind each source to the Photos asset, rendition or version, and canonical exported bytes. Keep album membership and the current filename/collision rules. A repeated filename alone cannot establish a match. A change to the canonical rendition must preserve every existing curatorial version.
 2. Resolve the actual source and destination parent. For same-volume APFS, request a clone using a primitive that reports failure when cloning is unavailable. A successful strict clone can be reported as `cloned`. A best-effort return, matching hashes or a shared device number alone cannot establish sharing. Album files intended for editing must have independent file identities. A hard link aliases edits back to its source.
@@ -36,3 +36,11 @@ Exercise the application routes using disposable, synthetic fixtures. Use the sa
 | Legacy file with a matching name or hard-linked inode | Inventory identifies unknown provenance or shared mutable identity. The normal export leaves the existing selection intact and reports the conflict. |
 
 The companion RFC covers the Finder handoff and recursive selects. Its shared verification method should carry the same synthetic file across both projects. Application counters, summed file lengths, and a decrease in free space during unrelated activity cannot establish the physical savings of this repair.
+
+## Running and interpreting the repair
+
+The preparation, lazy JPEG, Export All and Top-N paths bind the actual indexed resource, Photos UUID and SHA-256. Canonical collision suffixes survive multiple album memberships. When Photos metadata records an adjustment, the exporter resolves the indexed edited JPEG for that UUID and holds the item if it is missing. Existing album filenames stay stable across an authorized original-to-edited refresh. Both applications use the same journal and extended-attribute format. The macOS default requires a strict clone. Export request bodies can set `copyPolicy` to `allow-copy` and can separately request `refreshRenditions: true`. The journal retains the displaced edition on a successful guarded refresh. An edited, hard-linked or unverified destination prompts a conflict.
+
+HTTP 200 indicates a complete Export All or Top-N. HTTP 409 includes per-outcome counts and up to 100 issue details. `total` counts each requested output once. `skipped` mirrors `reused` and `errors` counts failed and unknown items. A missing canonical resource is counted under `missing`. Successful Top-N collection also counts its person-wide and album-wide outputs. Full file-level records stay with the export.
+
+The [shared acceptance specification](https://github.com/openhouse/photo-select/blob/feature/open-weights/docs/specs/apfs-clone-materialization.md), [operator skill](https://github.com/openhouse/photo-select/blob/feature/open-weights/skills/verify-apfs-photo-copies/SKILL.md) and [calibrated workflow receipt](https://github.com/openhouse/photo-select/blob/feature/open-weights/evals/reports/apfs-materialization.json) cover the cross-project handoff. Backend regression coverage includes two distinct assets with identical timestamps and basenames, a multi-digit producer suffix, an on-demand request and a locally edited selection.

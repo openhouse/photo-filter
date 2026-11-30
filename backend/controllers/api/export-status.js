@@ -1,3 +1,4 @@
+import { getAlbumMetadataRoot } from '../../config/storage-paths.js';
 import path from "path";
 import { fileURLToPath } from "url";
 import { ensureRoots, getExportBase } from "../../config/storage-paths.js";
@@ -11,7 +12,7 @@ export async function getAlbumExportStatus(req, res) {
     const albumUUID = req.params.albumUUID;
     await ensureRoots();
 
-    const dataDir = path.join(__dirname, "..", "..", "data");
+    const dataDir = getAlbumMetadataRoot();
     const albumDir = path.join(dataDir, "albums", albumUUID);
     const photosJSON = path.join(albumDir, "photos.json");
     const exportBase = getExportBase(albumUUID);

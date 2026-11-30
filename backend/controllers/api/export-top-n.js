@@ -1,3 +1,6 @@
+import {albumSources} from '../../utils/materialize-album-image.js';
+import {exportCounts, exportOptions, countAttempt, exportResponse, copyAlbumSelection, albumImage} from '../../utils/export-copies.js';
+import { getAlbumMetadataRoot } from '../../config/storage-paths.js';
 import path from "path";
 import fs from "fs-extra";
 import { fileURLToPath } from "url";
@@ -46,7 +49,7 @@ export async function exportTopN(req, res) {
     const topN = Math.max(parseInt(n, 10) || 1, 1);
 
     await ensureRoots();
-    const dataDir = path.join(__dirname, "..", "..", "data");
+    const dataDir = getAlbumMetadataRoot();
     const albumDir = path.join(dataDir, "albums", albumUUID);
     const photosJSON = path.join(albumDir, "photos.json");
     const imagesDir = getAlbumImagesDir(albumUUID);
@@ -67,18 +70,22 @@ export async function exportTopN(req, res) {
     );
     const osxphotos = path.join(venvDir, "bin", "osxphotos");
 
-    await ensureAlbumPrepared({
-      albumUUID,
-      albumDir,
-      photosJSON,
-      imagesDir,
-      legacyImagesDir,
-      exportBase,
-      libraryRoot,
-      python,
-      pyExport,
-      osxphotos,
-    });
+    const options = exportOptions(req.body);
+    if (!(await fs.pathExists(photosJSON))) {
+      await ensureAlbumPrepared({
+        ...options,
+        albumUUID,
+        albumDir,
+        photosJSON,
+        imagesDir,
+        legacyImagesDir,
+        exportBase,
+        libraryRoot,
+        python,
+        pyExport,
+        osxphotos,
+      });
+    }
 
     const photos = await fs.readJson(photosJSON);
     photos.forEach((p) => {
@@ -99,6 +106,9 @@ export async function exportTopN(req, res) {
     await fs.ensureDir(personDir);
 
     const uniqueMap = new Map();
+    const sources = await albumSources(filtered);
+    const context = {albumUUID, imagesDir, sources, ...options};
+    const stats = exportCounts();
 
     for (const attr of AESTHETIC_ATTRIBUTES) {
       const scoreKey = `score.${attr}`;
@@ -113,14 +123,11 @@ export async function exportTopN(req, res) {
       const attrDir = path.join(personDir, attr);
       await fs.ensureDir(attrDir);
       for (const photo of topPhotos) {
-        const src = path.join(imagesDir, photo.exportedFilename);
-        const dest = path.join(attrDir, photo.exportedFilename);
-        if (await fs.pathExists(src)) {
-          await fs.copy(src, dest);
-          if (!uniqueMap.has(photo.exportedFilename)) {
-            uniqueMap.set(photo.exportedFilename, src);
-          }
-        }
+        const name = photo.exportedFilename;
+        await countAttempt(stats, async () => {
+          if (!uniqueMap.has(name)) uniqueMap.set(name, await albumImage(context, photo));
+          return copyAlbumSelection(uniqueMap.get(name), path.join(attrDir, name), 'score/' + albumUUID + '/' + personKey + '/' + attr, options);
+        }, name);
       }
     }
 
@@ -129,9 +136,7 @@ export async function exportTopN(req, res) {
     await fs.ensureDir(personAllDir);
     for (const [filename, src] of uniqueMap.entries()) {
       const dest = path.join(personAllDir, filename);
-      if (!(await fs.pathExists(dest))) {
-        await fs.copy(src, dest);
-      }
+      await countAttempt(stats, () => copyAlbumSelection(src, dest, "person-all/" + albumUUID + "/" + personKey, options), filename);
     }
 
     // Maintain album-wide _all directory with uniques from every person
@@ -139,12 +144,10 @@ export async function exportTopN(req, res) {
     await fs.ensureDir(albumAllDir);
     for (const [filename, src] of uniqueMap.entries()) {
       const dest = path.join(albumAllDir, filename);
-      if (!(await fs.pathExists(dest))) {
-        await fs.copy(src, dest);
-      }
+      await countAttempt(stats, () => copyAlbumSelection(src, dest, "export-all/" + albumUUID, options), filename);
     }
 
-    return res.json({ message: `Exported top ${topN} photos to ${personDir}` });
+    return exportResponse(res, stats, personDir);
   } catch (err) {
     console.error("exportTopN error:", err);
     return res
