@@ -1,0 +1,38 @@
+# RFC 0009 — Independently editable album exports on APFS
+
+**Status** — Proposed. **Companion** — [Photo Select RFC 0015](https://github.com/openhouse/photo-select/blob/feature/open-weights/docs/rfcs/0015-apfs-clone-materialization.md).
+
+## What a curator should be able to do
+
+Export the same rendition of a photograph into two albums. Open either JPEG in Finder, edit it, and keep the canonical rendition and the other album intact. On one APFS volume, creating those two files should initially cost roughly the metadata for two directory entries and file records. New JPEG conversions, changed renditions and later edits can allocate real image data.
+
+## Where the current paths diverge
+
+| Path | Behavior at the proposal baseline |
+| --- | --- |
+| [Canonical library export](../backend/utils/export-images.js) | OSXPhotos uses an update database and can convert a source to JPEG. This step establishes the rendered bytes that subsequent exports can share. |
+| [Album preparation](../backend/utils/prepare-album.js) and [on-demand materialization](../backend/utils/materialize-album-image.js) | Both call the [copy helper](../backend/utils/clone-file.js). It reports `clone` after best-effort `COPYFILE_FICLONE`, can fall back to a hard link, and removes an existing destination before replacement. The on-demand path can also return an existing name without checking its rendition. |
+| [Export All](../backend/controllers/api/export-all.js) | A pre-existing destination increments `skipped`. Every non-skip success from the helper increments `cloned`, including a link or ordinary copy. |
+| [Top-N](../backend/controllers/api/export-top-n.js) | Score folders, each person's `_all`, and the album-wide `_all` use `fs.copy` on already-rendered album files. Each of these writes needs the same independently editable file contract. |
+
+## Proposed export contract
+
+1. Bind each source to the Photos asset, rendition or version, and canonical exported bytes. Keep album membership and the current filename/collision rules. A repeated filename alone cannot establish a match. A change to the canonical rendition must preserve every existing curatorial version.
+2. Resolve the actual source and destination parent. For same-volume APFS, request a clone using a primitive that reports failure when cloning is unavailable. A successful strict clone can be reported as `cloned`. A best-effort return, matching hashes or a shared device number alone cannot establish sharing. Album files intended for editing must have independent file identities. A hard link aliases edits back to its source.
+3. Record requested operation, observed outcome, and fallback reason separately. Use `copied` for an explicit full copy, `reused` for an existing verified rendition, and `unknown` when evidence is missing. Reuse makes no claim about historic sharing. A same-volume rename is `moved` and applies only when relocation was requested. Exporting from the library must preserve its source. Only a policy permitting full copies can fall back after an unsupported-clone or cross-volume result. A clone-required export must stop and identify the cause. Disk-full and permission errors must surface directly.
+4. Build and verify a new file at a unique sibling path. Publish atomically with collision protection. Serialize competing writers or use a no-clobber operation and reconcile the winner. Retrying after an interruption must preserve the source and the last complete destination. Hold an unexpected, edited, or unversioned existing destination for review. Apply this rule to each album-preparation and export entry point, including Top-N overwrites.
+5. Preserve existing response fields for clients. Count only confirmed clones as `cloned`. Distinguish copied, reused, unknown, missing and failed items, and document how these map to legacy counters without double counting. Reconcile each attempted item with its receipt before marking an export complete. Keep file-level records local. Handle existing datasets through a read-only inventory first. Rebuilding old assets is a separate operation.
+
+## Acceptance cases
+
+Exercise the application routes using disposable, synthetic fixtures. Use the same source through eager and on-demand preparation, Export All and Top-N. Run the physical checks on the target volume with the runtime used by the installed application.
+
+| Case | Required observation |
+| --- | --- |
+| One rendition occurs in two albums and several Top-N folders | Memberships and hashes agree. Each editable file has its own inode. A strict native clone control and an explicit byte-copy control distinguish shared and private allocation on the test volume. The candidate matches the clone control before edits. |
+| One output is edited in place | Its hash changes, the source and sibling hashes stay fixed, and the changed output acquires private storage. Record observed allocation independently from the operation receipt. |
+| The host cannot clone or the destination crosses a volume | Clone-required reports the cause and leaves the old destination intact. Copy-permitted records `copied` and the fallback reason. Neither counts a confirmed clone. |
+| Retry, concurrent export, disk-full, and subsequent Photos edit | Equal verified editions can be reused. Existing selections survive collisions, ordinary failures and rendition changes. No partial destination or second accounting entry appears. |
+| Legacy file with a matching name or hard-linked inode | Inventory identifies unknown provenance or shared mutable identity. The normal export leaves the existing selection intact and reports the conflict. |
+
+The companion RFC covers the Finder handoff and recursive selects. Its shared verification method should carry the same synthetic file across both projects. Application counters, summed file lengths, and a decrease in free space during unrelated activity cannot establish the physical savings of this repair.

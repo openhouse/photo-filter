@@ -15,6 +15,8 @@ This monorepo contains both the Ember.js frontend and the Express.js backend of 
 
 ## Storage
 
+[RFC 0009](rfcs/0009-apfs-album-exports.md) proposes how independently editable album exports can share storage on APFS. It covers album preparation, Export All, and Top-N.
+
 Copy `.env.example` to `.env` in the repo root to configure storage paths and ports for your
 machine:
 
