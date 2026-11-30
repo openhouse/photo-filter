@@ -5,7 +5,7 @@ import * as fs from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { strictClone, unsupported, lock, exchange, publishNew, renameExclusive,
-  readAssetTag, writeAssetTag, cloneAllocation } from './native.js';
+  readAssetTag, writeAssetTag, cloneAllocation, cloneForHistoricalRead } from './native.js';
 
 export function copyPolicy(value = process.env.PHOTO_COPY_POLICY ||
     (process.platform === 'darwin' ? 'require-clone' : 'allow-copy')) {
@@ -29,6 +29,38 @@ const statFile = file => fs.lstat(file, {bigint: true});
 
 // ctime is kernel-maintained. The cache only avoids rereading an identical,
 // previously hashed file generation in this process.
+async function hashHandle(handle) {
+  const hash = createHash('sha256');
+  for await (const chunk of handle.createReadStream({autoClose:false, highWaterMark:1024 * 1024})) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+// A private, explicitly selected directory allows a historical audit to read
+// every byte without moving the keeper's access date. Pin both file descriptors.
+async function historicalHash(source, sourceStat, scratch) {
+  const directory = await fs.open(scratch, F.O_RDONLY | F.O_DIRECTORY | F.O_NOFOLLOW);
+  const name = 'photo-filter-hash-' + randomUUID();
+  const shadow = path.join(scratch, name);
+  try {
+    const d = await directory.stat({bigint:true});
+    if (!d.isDirectory() || d.dev !== sourceStat.dev || d.uid !== BigInt(process.getuid()) ||
+        (d.mode & 0o077n) !== 0n || await fs.realpath(scratch) !== scratch) {
+      throw held('Historical hash directory needs a private directory on the source volume');
+    }
+    cloneForHistoricalRead(source.fd, directory.fd, name);
+    try {
+      const copy = await fs.open(shadow, F.O_RDONLY | F.O_NOFOLLOW);
+      try {
+        const st = await copy.stat({bigint:true});
+        const original = cloneAllocation(source.fd), cloned = cloneAllocation(copy.fd);
+        if (!st.isFile() || st.dev !== sourceStat.dev || st.ino === sourceStat.ino || st.size !== sourceStat.size ||
+            original.cloneId !== cloned.cloneId || cloned.privateBytes !== 0n) throw held('Historical read clone differs');
+        return await hashHandle(copy);
+      } finally { await copy.close(); }
+    } finally { await fs.unlink(shadow); }
+  } finally { await directory.close(); }
+}
+
 const hashes = new Map();
 async function inspect(file, withAllocation = false) {
   const h = await fs.open(file, F.O_RDONLY | (F.O_NOFOLLOW || 0));
@@ -38,9 +70,8 @@ async function inspect(file, withAllocation = false) {
     const key = stamp(st);
     let sha256 = hashes.get(key);
     if (!sha256) {
-      const hash = createHash('sha256');
-      for await (const chunk of h.createReadStream({autoClose: false})) hash.update(chunk);
-      sha256 = hash.digest('hex');
+      const scratch = process.env.PF_HISTORICAL_HASH_SCRATCH;
+      sha256 = scratch ? await historicalHash(h, st, scratch) : await hashHandle(h);
     }
     if (key !== stamp(await statFile(file))) throw held('File changed during verification: ' + file);
     if (hashes.size >= 1024) hashes.delete(hashes.keys().next().value);

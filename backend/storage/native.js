@@ -10,6 +10,7 @@ const darwin = process.platform === 'darwin';
 const windows = process.platform === 'win32';
 const libc = windows ? null : koffi.load(null);
 const clonefile = darwin && libc.func('int clonefile(const char *, const char *, unsigned int)');
+const cloneHandleAt = darwin && libc.func('int fclonefileat(int, int, const char *, unsigned int)');
 const renamex = darwin && libc.func('int renamex_np(const char *, const char *, unsigned int)');
 const flock = !windows && libc.func('int flock(int, int)');
 let renameat2;
@@ -26,6 +27,11 @@ function check(result, operation) {
 }
 
 export const unsupported = new Set(['EXDEV', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'ENOTTY', 'ERR_FS_COPYFILE_IMPL']);
+
+export function cloneForHistoricalRead(sourceFd, directoryFd, name) {
+  if (!darwin) throw Object.assign(new Error('Historical reads require native APFS clones'), {code:'ENOTSUP'});
+  check(cloneHandleAt(sourceFd, directoryFd, name, 0), 'fclonefileat');
+}
 
 export async function strictClone(src, dest) {
   if (darwin) {

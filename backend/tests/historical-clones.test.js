@@ -36,3 +36,27 @@ onMac('adopts only the pinned physical clone and reuses it after the old file ha
     expect((await fs.readFile(src)).equals(image)).toBe(true);
   } finally {await fs.rm(root,{force:true,recursive:true});}
 },30000);
+
+onMac('verifies an old keeper through a private clone without advancing its access date', async () => {
+  const previous = process.env.PF_HISTORICAL_HASH_SCRATCH;
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'historical-read-')));
+  try {
+    const source = path.join(root, 'keeper.jpg'), dest = path.join(root, 'copy.jpg'), scratch = path.join(root,'read');
+    await fs.mkdir(scratch, {mode:0o700});
+    await fs.writeFile(source, Buffer.alloc(1024 * 1024,0x49));
+    await fs.utimes(source, 1000000000, 1000000001);
+    const before = await fs.stat(source,{bigint:true});
+    process.env.PF_HISTORICAL_HASH_SCRATCH = scratch;
+    expect((await materialize(source,dest,{policy:'require-clone'})).outcome).toBe('cloned');
+    const after = await fs.stat(source,{bigint:true});
+    for (const key of ['ino','atimeNs','mtimeNs','ctimeNs','birthtimeNs']) expect(after[key]).toBe(before[key]);
+    expect(await fs.readdir(scratch)).toEqual([]);
+    await fs.chmod(scratch,0o755);
+    await fs.writeFile(source,'next edition');
+    await expect(materialize(source,dest,{policy:'require-clone'})).rejects.toMatchObject({code:'ERENDITIONCONFLICT'});
+  } finally {
+    if (previous === undefined) delete process.env.PF_HISTORICAL_HASH_SCRATCH;
+    else process.env.PF_HISTORICAL_HASH_SCRATCH = previous;
+    await fs.rm(root,{force:true,recursive:true});
+  }
+},30000);
