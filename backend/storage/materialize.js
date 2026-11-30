@@ -5,7 +5,7 @@ import * as fs from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { strictClone, unsupported, lock, exchange, publishNew, renameExclusive,
-  readAssetTag, writeAssetTag } from './native.js';
+  readAssetTag, writeAssetTag, cloneAllocation } from './native.js';
 
 export function copyPolicy(value = process.env.PHOTO_COPY_POLICY ||
     (process.platform === 'darwin' ? 'require-clone' : 'allow-copy')) {
@@ -30,7 +30,7 @@ const statFile = file => fs.lstat(file, {bigint: true});
 // ctime is kernel-maintained. The cache only avoids rereading an identical,
 // previously hashed file generation in this process.
 const hashes = new Map();
-async function inspect(file) {
+async function inspect(file, withAllocation = false) {
   const h = await fs.open(file, F.O_RDONLY | (F.O_NOFOLLOW || 0));
   try {
     const st = await h.stat({bigint: true});
@@ -45,7 +45,7 @@ async function inspect(file) {
     if (key !== stamp(await statFile(file))) throw held('File changed during verification: ' + file);
     if (hashes.size >= 1024) hashes.delete(hashes.keys().next().value);
     hashes.set(key, sha256);
-    return {id: objectId(st), stamp: key, sha256, logicalBytes: Number(st.size), links: Number(st.nlink),
+    return {id: objectId(st), stamp: key, sha256, allocation: withAllocation ? cloneAllocation(h.fd) : null, logicalBytes: Number(st.size), links: Number(st.nlink),
       mode: Number(st.mode & 0o777n), mtime: st.mtime, atime: st.atime};
   } finally { await h.close(); }
 }
@@ -214,6 +214,48 @@ export async function materialize(srcPath, destPath, options = {}) {
       // resolves it under the lock before we touch either user-visible file.
       if (!state.pending) await fs.rm(stage, {force:true});
     }
+  });
+}
+
+// Explicit operator action after an independently staged, verified exchange. The
+// normal export path continues to hold untracked or stale destinations.
+export async function adoptHistoricalClone(srcPath, destPath, proof) {
+  const src = path.resolve(srcPath), dest = path.resolve(destPath);
+  const {role, assetId, resource, sha256, libraryId, destinationId, displaced} = proof;
+  const request = {requested:'require-clone', sourcePath:src, role};
+  return withRecord(dest, request, async ({state, file}) => {
+    const source = await inspect(src, true);
+    const current = await inspect(dest, true);
+    const binding = renditionOf(src, source, {assetId, resource});
+    if (!assetId || !resource || source.links !== 1 || current.links !== 1 ||
+        !sameId(source.id, libraryId) || !sameId(current.id, destinationId) ||
+        sameId(source.id, current.id) || source.id.dev !== current.id.dev ||
+        !displaced?.id || displaced.id.dev !== current.id.dev ||
+        sameId(displaced.id, current.id) || sameId(displaced.id, source.id) ||
+        source.sha256 !== sha256 || current.sha256 !== sha256 ||
+        source.allocation.cloneId !== current.allocation.cloneId || current.allocation.privateBytes !== 0n) {
+      throw held('Historical clone does not match its pinned library edition: ' + dest);
+    }
+    if (state.current) {
+      const old = state.current;
+      if (old.primitive !== 'verified-existing-clone' || old.role !== role || old.assetId !== assetId ||
+          old.resource !== resource || old.sha256 !== sha256 || !sameId(old.source, source.id) ||
+          !sameId(old.destination, current.id) || !sameId(old.displaced, displaced.id)) {
+        throw held('Historical adoption conflicts with an existing receipt: ' + dest);
+      }
+      return old;
+    }
+    const previous = await inspect(displaced.path);
+    if (previous.links !== 1 || !sameId(previous.id, displaced.id) || previous.sha256 !== sha256 ||
+        previous.stamp !== stamp(await statFile(displaced.path)) || source.stamp !== stamp(await statFile(src)) ||
+        current.stamp !== stamp(await statFile(dest))) throw held('Historical exchange changed: ' + dest);
+    const receipt = {schema:1, operationId:randomUUID(), recordedAt:new Date().toISOString(),
+      ...request, ...binding, source:source.id, destination:current.id, displaced:previous.id,
+      logicalBytes:source.logicalBytes, outcome:'cloned', primitive:'verified-existing-clone', reason:null};
+    state.current = receipt;
+    delete state.lastAttempt;
+    await writeState(file, state);
+    return receipt;
   });
 }
 

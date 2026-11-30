@@ -144,3 +144,21 @@ export function writeAssetTag(file, rendition) {
   if (result && unsupported.has(getSystemErrorName(-koffi.errno()))) return; // sidecar retains binding
   check(result, 'setxattr');
 }
+
+// Darwin sys/attr.h packs returned attributes on four-byte boundaries.
+const fgetattrlist = darwin && libc.func('int fgetattrlist(int, const void *, _Out_ void *, size_t, unsigned long)');
+export function cloneAllocation(fd) {
+  if (!darwin) throw Object.assign(new Error('Historical adoption needs APFS allocation evidence'), {code:'ENOTSUP'});
+  const request = Buffer.alloc(24);
+  request.writeUInt16LE(5);                         // ATTR_BIT_MAP_COUNT
+  request.writeUInt32LE(0x80000000, 4);             // ATTR_CMN_RETURNED_ATTRS
+  const fields = 0x108;                             // ATTR_CMNEXT_PRIVATESIZE | ATTR_CMNEXT_CLONEID
+  request.writeUInt32LE(fields, 20);
+  const result = Buffer.alloc(40);
+  check(fgetattrlist(fd, request, result, result.length, 0x20), 'fgetattrlist');
+  if (result.readUInt32LE() !== result.length || (result.readUInt32LE(20) & fields) !== fields ||
+      result.readBigInt64LE(24) < 0n || result.readBigUInt64LE(32) === 0n) {
+    throw Object.assign(new Error('APFS did not return clone and private-byte evidence'), {code:'ENOTSUP'});
+  }
+  return {privateBytes:result.readBigInt64LE(24), cloneId:result.readBigUInt64LE(32)};
+}
