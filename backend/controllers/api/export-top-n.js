@@ -42,6 +42,17 @@ export const AESTHETIC_ATTRIBUTES = [
   "well_timed_shot",
 ];
 
+export function topPhotosForScore(photos, attribute, count) {
+  const scoreKey = `score.${attribute}`;
+  return [...photos].sort((a, b) => {
+    const va = getNestedProperty(a, scoreKey);
+    const vb = getNestedProperty(b, scoreKey);
+    if (va === undefined || va === null) return 1;
+    if (vb === undefined || vb === null) return -1;
+    return vb - va;
+  }).slice(0, count);
+}
+
 export async function exportTopN(req, res) {
   try {
     const albumUUID = req.params.albumUUID;
@@ -111,15 +122,7 @@ export async function exportTopN(req, res) {
     const stats = exportCounts();
 
     for (const attr of AESTHETIC_ATTRIBUTES) {
-      const scoreKey = `score.${attr}`;
-      const sorted = [...filtered].sort((a, b) => {
-        const va = getNestedProperty(a, scoreKey);
-        const vb = getNestedProperty(b, scoreKey);
-        if (va === undefined || va === null) return 1;
-        if (vb === undefined || vb === null) return -1;
-        return vb - va;
-      });
-      const topPhotos = sorted.slice(0, topN);
+      const topPhotos = topPhotosForScore(filtered, attr, topN);
       const attrDir = path.join(personDir, attr);
       await fs.ensureDir(attrDir);
       for (const photo of topPhotos) {

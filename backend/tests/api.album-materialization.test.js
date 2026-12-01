@@ -6,6 +6,7 @@ import os from 'node:os';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {exportAll} from '../controllers/api/export-all.js';
+import {exportTopN, topPhotosForScore} from '../controllers/api/export-top-n.js';
 import {getPhotosByAlbumData} from '../controllers/api/photos-controller.js';
 import {createImagesMiddleware} from '../middleware/images.js';
 import {strictClone} from '../storage/native.js';
@@ -30,8 +31,27 @@ test('preserves fractional modification time when an ordinary copy is required',
 });
 const app = express().use(express.json());
 app.post('/api/albums/:albumUUID/export-all',exportAll);
+app.post('/api/albums/:albumUUID/export-top-n',exportTopN);
 app.get('/api/albums/:albumUUID/photos',getPhotosByAlbumData);
 app.get('/images/:albumUUID/:imageName',createImagesMiddleware());
+test('reopens the same ranked album edition through a person’s ordinary Top N export', async () => {
+  const photos = members.map((row, index) => ({...row, persons:['Fixture person'], score:{overall:index + 1}}));
+  const metadata = path.join(process.env.PF_ALBUM_METADATA_ROOT, 'albums', album, 'photos.json');
+  await fs.writeFile(metadata, JSON.stringify(photos));
+  const expected = topPhotosForScore(photos, 'overall', 1);
+  expect(expected.map(photo => photo.uuid)).toEqual([members[1].uuid]);
+  const url = '/api/albums/' + album + '/export-top-n';
+  const params = {n:1, persons:['Fixture person']};
+  await request(app).post(url).send(params).expect(200);
+  const folder = path.join(exportsDir, album, 'Fixture person', 'overall');
+  const destination = path.join(folder, names[1]);
+  const identity = await fs.stat(destination, {bigint:true});
+  expect(await fs.readFile(destination, 'utf8')).toBe(expected[0].uuid);
+  const repeated = await request(app).post(url).send(params).expect(200);
+  expect(repeated.body.stats.reused).toBe(repeated.body.stats.total);
+  expect((await fs.stat(destination, {bigint:true})).ino).toBe(identity.ino);
+  expect((await fs.readdir(folder)).filter(name => name.endsWith('.jpg'))).toEqual([names[1]]);
+});
 beforeEach(async () => {
   root = await fs.mkdtemp(path.join(os.tmpdir(),'pf-collision-'));
   exportsDir = path.join(root,'exports');
