@@ -248,29 +248,45 @@ export async function materialize(srcPath, destPath, options = {}) {
   });
 }
 
+function pinnedClone(source, current, proof) {
+  return source.links === 1 && current.links === 1 && sameId(source.id, proof.libraryId) &&
+    sameId(current.id, proof.destinationId) && !sameId(source.id, current.id) &&
+    source.id.dev === current.id.dev && source.sha256 === proof.sha256 && current.sha256 === proof.sha256 &&
+    source.allocation.cloneId === current.allocation.cloneId && current.allocation.privateBytes === 0n;
+}
+
+function retainedSelection(proof) {
+  const selected = proof.selectedResource;
+  const archived = /^retained-(album|export-all)\/[^/]+$/.test(proof.role);
+  if (!archived && selected === undefined) return undefined;
+  const relative = value => typeof value === 'string' && value.length > 0 &&
+    value.split('/').every(part => part && part !== '.' && part !== '..') && !value.includes('\0');
+  if (!archived || !relative(selected) || !relative(proof.resource) || selected === proof.resource) {
+    throw held('A retained album copy needs distinct current and stored library editions');
+  }
+  return selected;
+}
+
 // Explicit operator action after an independently staged, verified exchange. The
 // normal export path continues to hold untracked or stale destinations.
 export async function adoptHistoricalClone(srcPath, destPath, proof) {
   const src = path.resolve(srcPath), dest = path.resolve(destPath);
-  const {role, assetId, resource, sha256, libraryId, destinationId, displaced} = proof;
+  const {role, assetId, resource, sha256, displaced} = proof;
+  const selectedResource = retainedSelection(proof);
   const request = {requested:'require-clone', sourcePath:src, role};
   return withRecord(dest, request, async ({state, file}) => {
     const source = await inspect(src, true);
     const current = await inspect(dest, true);
     const binding = renditionOf(src, source, {assetId, resource});
-    if (!assetId || !resource || source.links !== 1 || current.links !== 1 ||
-        !sameId(source.id, libraryId) || !sameId(current.id, destinationId) ||
-        sameId(source.id, current.id) || source.id.dev !== current.id.dev ||
+    if (!assetId || !resource || !pinnedClone(source, current, proof) ||
         !displaced?.id || displaced.id.dev !== current.id.dev ||
-        sameId(displaced.id, current.id) || sameId(displaced.id, source.id) ||
-        source.sha256 !== sha256 || current.sha256 !== sha256 ||
-        source.allocation.cloneId !== current.allocation.cloneId || current.allocation.privateBytes !== 0n) {
+        sameId(displaced.id, current.id) || sameId(displaced.id, source.id)) {
       throw held('Historical clone does not match its pinned library edition: ' + dest);
     }
     if (state.current) {
       const old = state.current;
       if (old.primitive !== 'verified-existing-clone' || old.role !== role || old.assetId !== assetId ||
-          old.resource !== resource || old.sha256 !== sha256 || !sameId(old.source, source.id) ||
+          old.resource !== resource || old.selectedResource !== selectedResource || old.sha256 !== sha256 || !sameId(old.source, source.id) ||
           !sameId(old.destination, current.id) || !sameId(old.displaced, displaced.id)) {
         throw held('Historical adoption conflicts with an existing receipt: ' + dest);
       }
@@ -282,11 +298,37 @@ export async function adoptHistoricalClone(srcPath, destPath, proof) {
         current.stamp !== stamp(await statFile(dest))) throw held('Historical exchange changed: ' + dest);
     const receipt = {schema:1, operationId:randomUUID(), recordedAt:new Date().toISOString(),
       ...request, ...binding, source:source.id, destination:current.id, displaced:previous.id,
-      logicalBytes:source.logicalBytes, outcome:'cloned', primitive:'verified-existing-clone', reason:null};
+      logicalBytes:source.logicalBytes, outcome:'cloned', primitive:'verified-existing-clone', reason:null,
+      ...(selectedResource === undefined ? {} : {selectedResource})};
     state.current = receipt;
     delete state.lastAttempt;
     await writeState(file, state);
     return receipt;
+  });
+}
+
+// A retained file can be verified after the displaced original has been released.
+// Ordinary album export has its own role and continues to hold the earlier rendition.
+export async function verifyRetainedAlbumClone(srcPath, destPath, proof) {
+  const src = path.resolve(srcPath), dest = path.resolve(destPath);
+  const selected = retainedSelection(proof);
+  if (!selected || !proof.assetId) throw held('Missing retained album selection');
+  const request = {requested:'require-clone', sourcePath:src, role:proof.role};
+  return withRecord(dest, request, async ({state, file}) => {
+    const record = state.current;
+    if (!record || record.primitive !== 'verified-existing-clone' || record.role !== proof.role ||
+        record.assetId !== proof.assetId || record.resource !== proof.resource || record.selectedResource !== selected ||
+        record.sha256 !== proof.sha256 || !sameId(proof.libraryId, record.source) ||
+        !sameId(proof.destinationId, record.destination)) throw held('Different retained photo receipt: ' + dest);
+    const source = await inspect(src, true), current = await inspect(dest, true);
+    if (!pinnedClone(source, current, proof) || source.stamp !== stamp(await statFile(src)) ||
+        current.stamp !== stamp(await statFile(dest))) throw held('The retained photo changed: ' + dest);
+    if (state.lastAttempt?.outcome !== 'verified-retained' || state.lastAttempt.operationId !== record.operationId) {
+      state.lastAttempt = {outcome:'verified-retained', requested:request.requested,
+        operationId:record.operationId, at:new Date().toISOString()};
+      await writeState(file, state);
+    }
+    return {...record, outcome:'verified-retained'};
   });
 }
 

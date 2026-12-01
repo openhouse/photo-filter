@@ -4,9 +4,12 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import {execFileSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {exportAll} from '../controllers/api/export-all.js';
 import {getPhotosByAlbumData} from '../controllers/api/photos-controller.js';
 import {createImagesMiddleware} from '../middleware/images.js';
+import {strictClone} from '../storage/native.js';
+import {adoptAlbumCopies} from '../scripts/adopt-historical-clones.mjs';
 
 const base = '20200102T030405000000Z-same';
 const names = [base+'.jpg', base+'-12.jpg'];
@@ -70,3 +73,40 @@ test('a missing Photos edit is held without substituting the indexed original',a
   expect(response.body.stats).toMatchObject({total:1,missing:1,cloned:0,copied:0});
   expect(await fs.readFile(path.join(exportsDir,album,'_all',names[0]),'utf8')).toBe('asset-A');
 });
+
+(process.platform === 'darwin' ? test : test.skip)('reopens a retained older edition while ordinary Export All preserves both versions', async () => {
+  const name=names[0], resource='2020/01/02/'+name, adjusted=resource.replace(/\.jpg$/, '_edited.jpg');
+  const library=process.env.PF_LIBRARY_ROOT, keeper=path.join(library,resource), active=path.join(library,adjusted);
+  const metadata=path.join(process.env.PF_ALBUM_METADATA_ROOT,'albums',album,'photos.json');
+  const member={...members[0],hasadjustments:true}, original=Buffer.alloc(512*1024,0x74), edit=Buffer.alloc(original.length,0x66);
+  await fs.writeFile(metadata,JSON.stringify([member]));await fs.writeFile(keeper,original);await fs.writeFile(active,edit);
+  const insert="import sqlite3,sys; db=sqlite3.connect(sys.argv[1]); db.execute('INSERT INTO export_data VALUES(?,?,?)',(sys.argv[2].lower(),sys.argv[2],sys.argv[3])); db.commit();db.close()";
+  execFileSync('python3',['-c',insert,path.join(library,'.osxphotos_export.db'),adjusted,member.uuid]);
+  const id=async f=>{const s=await fs.stat(f,{bigint:true});return {dev:String(s.dev),ino:String(s.ino)};};
+  const old=path.join(root,'previous-album.jpg'), dest=path.join(root,'albums',album,'images',name);
+  await fs.mkdir(path.dirname(dest),{recursive:true});await fs.writeFile(old,original);await strictClone(keeper,dest);
+  const proof={albumUUID:album,filename:name,assetId:member.uuid,resource,selectedResource:adjusted,
+    sha256:createHash('sha256').update(original).digest('hex'),libraryId:await id(keeper),
+    copies:[{kind:'album',destinationId:await id(dest),displaced:{id:await id(old),path:old}}]};
+  await expect(adoptAlbumCopies({...proof,assetId:'another asset'})).rejects.toThrow();
+  await expect(adoptAlbumCopies({...proof,resource:'2020/01/02/missing.jpg'})).rejects.toThrow();
+  await expect(adoptAlbumCopies({...proof,selectedResource:resource})).rejects.toThrow();
+  expect((await adoptAlbumCopies(proof))[0]).toMatchObject({role:'retained-album/'+album,resource,selectedResource:adjusted});
+  await fs.unlink(old);
+  const url='/api/albums/'+album+'/export-all';
+  for (const refreshRenditions of [false,true]) {
+    const res=await request(app).post(url).send({refreshRenditions}).expect(409);
+    expect(res.body.stats).toMatchObject({unknown:1,cloned:0,copied:0});
+    expect(await id(dest)).toEqual(proof.copies[0].destinationId);
+  }
+  const script=new URL('../scripts/adopt-historical-clones.mjs',import.meta.url).pathname;
+  const input=path.join(root,'retained.json');await fs.writeFile(input,JSON.stringify(proof));
+  const emptyProfile=path.join(root,'isolated.env');await fs.writeFile(emptyProfile,'');
+  const verified=JSON.parse(execFileSync(process.execPath,[script,'--verify-retained',input],{
+    encoding:'utf8',env:{...process.env,PF_ENV_FILE:emptyProfile}}));
+  expect(verified[0]).toMatchObject({outcome:'verified-retained',resource,selectedResource:adjusted});
+  expect(await fs.readFile(dest)).toEqual(original);expect(await fs.readFile(active)).toEqual(edit);
+  await fs.writeFile(dest,Buffer.from('later curator edit'));
+  await expect(adoptAlbumCopies(proof,{verifyRetained:true})).rejects.toMatchObject({code:'ERENDITIONCONFLICT'});
+  expect(await fs.readFile(keeper)).toEqual(original);
+},30000);

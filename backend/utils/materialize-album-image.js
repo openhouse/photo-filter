@@ -26,6 +26,18 @@ function resolveSources(root, requests) {
   });
 }
 
+// Historical reads must name the precise producer row, even when a similarly
+// named current rendition would resolve through a normal album request.
+export async function indexedAlbumEdition(assetId, resource) {
+  if (typeof assetId !== 'string' || !assetId || typeof resource !== 'string' ||
+      !resource.split('/').every(part => part && part !== '.' && part !== '..') || resource.includes('\0')) {
+    throw conflict('Invalid historical library edition');
+  }
+  const [entry] = await resolveSources(getLibraryRoot(), [{uuid:assetId, relative:resource, requireExact:true}]);
+  if (entry?.relative !== resource || entry.assetId !== assetId) throw conflict('Historical library edition is missing');
+  return entry;
+}
+
 export async function albumSources(photos) {
   const root = getLibraryRoot();
   const requests = photos.map(photo => {

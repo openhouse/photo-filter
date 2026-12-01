@@ -51,6 +51,21 @@ def find_resource(root, conn, item):
 
 
 def resolve(root, conn, item):
+    if item.get("requireExact"):
+        requested = item["relative"]
+        if not conn or not item.get("uuid") or any(p in ("", ".", "..") for p in requested.split("/")):
+            return None
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(export_data)")}
+        status = "error" if "error" in columns else "NULL"
+        keys = tuple(normalized(requested, form) for form in ("NFC", "NFD"))
+        rows = conn.execute(f"SELECT filepath,uuid,{status} FROM export_data WHERE filepath_normalized IN (?,?) AND filepath=? AND uuid=?",
+                            (*keys, requested, item["uuid"])).fetchall()
+        if len(rows) != 1 or rows[0][2]:
+            return None
+        file = root / requested
+        if not file.is_file() or file.is_symlink() or root not in file.resolve().parents:
+            return None
+        return {"relative": requested, "assetId": rows[0][1]}
     original = find_resource(root, conn, item)
     if not item.get("edited"):
         return original
