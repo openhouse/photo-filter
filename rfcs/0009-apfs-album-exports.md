@@ -4,6 +4,8 @@
 
 ## What a curator should be able to do
 
+An explicitly permitted ordinary copy uses the source’s fractional timestamp values. The album tests exercise the modification time through the same storage routine that handles cross-volume exports. [Album materialization tests](../backend/tests/api.album-materialization.test.js)
+
 Export the same rendition of a photograph into two albums. Open either JPEG in Finder, edit it, and keep the canonical rendition and the other album intact. On one APFS volume, creating those two files should initially cost roughly the metadata for two directory entries and file records. New JPEG conversions, changed renditions and later edits can allocate real image data.
 
 ## Evidence at proposal time

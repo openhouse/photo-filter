@@ -9,6 +9,7 @@ import {exportAll} from '../controllers/api/export-all.js';
 import {getPhotosByAlbumData} from '../controllers/api/photos-controller.js';
 import {createImagesMiddleware} from '../middleware/images.js';
 import {strictClone} from '../storage/native.js';
+import {materialize} from '../storage/materialize.js';
 import {adoptAlbumCopies} from '../scripts/adopt-historical-clones.mjs';
 
 const base = '20200102T030405000000Z-same';
@@ -16,6 +17,17 @@ const names = [base+'.jpg', base+'-12.jpg'];
 const members = ['asset-A','asset-B'].map(uuid => ({uuid,original_filename:'same.jpg',date:'2020-01-02T03:04:05Z',persons:[]}));
 const album = 'synthetic-pairs';
 let root, previous, exportsDir;
+test('preserves fractional modification time when an ordinary copy is required',async()=>{
+  const src=path.join(root,'source-fraction.jpg'),dst=path.join(root,'copied-fraction.jpg');
+  await fs.writeFile(src,'synthetic image bytes');
+  await fs.utimes(src,'1700000000.123789','1700000000.123789');
+  const before=await fs.stat(src,{bigint:true});
+  const clone=async()=>{throw Object.assign(new Error('different fixture volumes'),{code:'EXDEV'});};
+  const result=await materialize(src,dst,{clone,policy:'allow-copy'});
+  expect(result.outcome).toBe('copied');
+  const after=await fs.stat(dst,{bigint:true});
+  expect(Math.abs(Number(after.mtimeNs-before.mtimeNs))).toBeLessThanOrEqual(2000);
+});
 const app = express().use(express.json());
 app.post('/api/albums/:albumUUID/export-all',exportAll);
 app.get('/api/albums/:albumUUID/photos',getPhotosByAlbumData);
