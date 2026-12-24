@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "rootId": "photo-filter-wiki",
+  "registry": "authored-local-adaptation",
+  "nodes": [
+    {"id":"photo-filter-wiki","kind":"index","status":"maintained","path":"wiki/index.md","visibility":"public-safe","sensitivity":"low"},
+    {"id":"photo-filter-rfc-0010","kind":"research-inquiry","status":"draft","path":"rfcs/0010-durable-people-index.md","visibility":"public-safe","sensitivity":"low"},
+    {"id":"photo-filter-people-index","kind":"method","status":"draft","path":"wiki/people-index.md","visibility":"public-safe","sensitivity":"low"},
+    {"id":"source.people-index-spec","kind":"source","status":"maintained","url":"https://github.com/openhouse/photo-filter/blob/dev/people-index-recovery/docs/specs/durable-people-index.md","visibility":"public-safe","sensitivity":"low","title":"Review the release criteria."},
+    {"id":"source.people-index-guide","kind":"source","status":"maintained","url":"https://github.com/openhouse/photo-filter/blob/dev/people-index-recovery/skills/verify-people-index/SKILL.md","visibility":"public-safe","sensitivity":"low","title":"Run the operator checks."},
+    {"id":"source.people-index-eval","kind":"source","status":"maintained","url":"https://github.com/openhouse/photo-filter/blob/dev/people-index-recovery/evals/people-index.test.mjs","visibility":"public-safe","sensitivity":"low","title":"Test the in-memory service."},
+    {"id":"source.people-index-example","kind":"source","status":"maintained","url":"https://github.com/openhouse/photo-filter/blob/dev/people-index-recovery/evals/people-page.json","visibility":"public-safe","sensitivity":"low","title":"Compare the shared page."},
+    {"id":"source.people-index-companion","kind":"source","status":"maintained","url":"https://github.com/openhouse/photo-select/blob/feature/open-weights/docs/rfcs/0022-selection-people-snapshot.md","visibility":"public-safe","sensitivity":"low","title":"Read the selection proposal."}
+  ],
+  "edges": [
+    {"from":"photo-filter-wiki","type":"uses_method","to":"photo-filter-people-index","layer":"semantic","href":"people-index.md","context":"Trace a filename to an export."},
+    {"from":"photo-filter-people-index","type":"related_to","to":"photo-filter-rfc-0010","layer":"semantic","href":"../rfcs/0010-durable-people-index.md","context":"Review durable publication."},
+    {"from":"photo-filter-rfc-0010","type":"uses_method","to":"photo-filter-people-index","layer":"semantic","href":"../wiki/people-index.md","context":"Verify the bulk contract."},
+    {"from":"photo-filter-people-index","type":"uses_source","to":"source.people-index-spec","layer":"evidence","href":"https://github.com/openhouse/photo-filter/blob/dev/people-index-recovery/docs/specs/durable-people-index.md","context":"Review the release criteria."},
+    {"from":"photo-filter-people-index","type":"uses_source","to":"source.people-index-guide","layer":"evidence","href":"https://github.com/openhouse/photo-filter/blob/dev/people-index-recovery/skills/verify-people-index/SKILL.md","context":"Run the operator checks."},
+    {"from":"photo-filter-people-index","type":"uses_source","to":"source.people-index-eval","layer":"evidence","href":"https://github.com/openhouse/photo-filter/blob/dev/people-index-recovery/evals/people-index.test.mjs","context":"Test the in-memory service."},
+    {"from":"photo-filter-people-index","type":"uses_source","to":"source.people-index-example","layer":"evidence","href":"https://github.com/openhouse/photo-filter/blob/dev/people-index-recovery/evals/people-page.json","context":"Compare the shared page."},
+    {"from":"photo-filter-people-index","type":"uses_source","to":"source.people-index-companion","layer":"evidence","href":"https://github.com/openhouse/photo-select/blob/feature/open-weights/docs/rfcs/0022-selection-people-snapshot.md","context":"Read the selection proposal."}
+  ]
+}

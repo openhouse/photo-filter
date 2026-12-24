@@ -4,6 +4,8 @@
 
 This monorepo contains both the Ember.js frontend and the Express.js backend of the Photo Filter Application. It enables browsing, filtering, and exporting photos from your macOS Photos library.
 
+For people tags, start with the [knowledge wiki](wiki/index.md), [proposed index recovery](rfcs/0010-durable-people-index.md) and `npm run evals:people-index`.
+
 ## Project Structure
 
 - **backend/**: Express.js backend application.
