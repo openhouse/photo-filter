@@ -1,25 +1,46 @@
 ---
 id: photo-filter-people-index
 kind: method
-status: draft
+status: maintained
 visibility: public-safe
 sensitivity: low
 canonical_path: wiki/people-index.md
-relations: [{type: related_to, target: photo-filter-rfc-0010, href: ../rfcs/0010-durable-people-index.md, context: Review durable publication.}]
+relations:
+  - {type: related_to, target: photo-filter-rfc-0010, href: ../rfcs/0010-durable-people-index.md, context: Review durable publication.}
+  - {type: related_to, target: photo-filter-rfc-0011, href: ../rfcs/0011-people-refresh.md, context: Review a name change.}
 ---
 # How do we know which names belong to a photograph?
 
-In the [shared example](../evals/people-page.json), the second lookup uses a unique alias. Both of the first two records name Robin. The third record exists and has no names. If the third record disappeared from the export, the lookup would be missing. Those are different outcomes.
+In the [shared example](../evals/people-page.json), the second lookup uses a unique filename alias. Both of the first two records name Robin. The third exists and has no names. If the third vanished from the export, the lookup would be missing. Those are different outcomes.
+
+[Durable verification](../rfcs/0010-durable-people-index.md) checks the export bytes and any published corrections. [Name refresh](../rfcs/0011-people-refresh.md) reads the local Photos library only when the operator requests it. A correction to one asset can change the answer in several albums. A tentative label remains tentative.
 
 ```mermaid
 flowchart LR
-  A[Album exports] --> B[Verify bytes and matching rules]
-  B --> C[Publish one generation]
-  C --> D[Pinned lookup pages]
-  D --> E[Photo Select snapshot]
-  B -->|failure| F[Report error and preserve prior generation]
+  A[Album exports] --> B[Verify active bytes]
+  P[Local Photos library] --> R[Preview existing asset UUIDs]
+  R -->|Reviewed digest| C[Private corrections]
+  C --> B
+  B -->|Match| D[Reuse disk generation]
+  B -->|Changed| E[Parse and publish]
+  B -->|Failure| F[Keep previous snapshot and report failure]
+  D --> G[Pinned bulk pages]
+  E --> G
+  G --> H[Photo Select snapshot]
+  H --> I[Review changes against an earlier selection]
 ```
 
-[The existing index](../rfcs/0008-content-addressed-people-index.md) runs in memory. The [service evaluation](../evals/people-index.test.mjs) reads a synthetic source once and serves 340 pages. It also checks stale pins, failed refresh, ambiguous aliases and the shared page.
+## What the checks establish
 
-[Durable publication](../rfcs/0010-durable-people-index.md) remains proposed. Follow the [spec](../docs/specs/durable-people-index.md) and [checks](../skills/verify-people-index/SKILL.md) before handing a generation to [Photo Select](https://github.com/openhouse/photo-select/blob/feature/open-weights/docs/rfcs/0022-selection-people-snapshot.md). Never infer Apple Photos freshness from this graph.
+One [synthetic benchmark](../backend/scripts/evaluate-people-cache.mjs) on Node 20.19.6 measured 170,000 records in two fresh processes on 24 December 2026. Both processes verified the same digest, read one source once, then served 340 pages with zero additional source reads.
+
+| Setup | Verification and setup | Median page | 95th percentile page | Peak process memory |
+| --- | ---: | ---: | ---: | ---: |
+| Parse and publish | 1,304.65 ms | 0.28 ms | 0.47 ms | 442.36 MiB |
+| Verify and reuse disk | 323.43 ms | 0.29 ms | 0.39 ms | 289.44 MiB |
+
+These measurements cover service calls on a single synthetic album. They exclude HTTP, a live Photos library, model execution and filing. The [service tests](../backend/tests/services/people-index.test.js) exercise interrupted publication, conflicting asset IDs and recovery. The [refresh tests](../evals/people-refresh.test.mjs) use a simulated library. Real changes still need local review. Upstream freshness remains unknown.
+
+## Follow a change
+
+Use the [operator guide](../skills/verify-people-index/SKILL.md) with the [index](../docs/specs/durable-people-index.md) and [refresh](../docs/specs/people-refresh.md) criteria. Photo Select preserves what a [selection](https://github.com/openhouse/photo-select/blob/feature/open-weights/docs/rfcs/0022-selection-people-snapshot.md) received. A later [review](https://github.com/openhouse/photo-select/blob/feature/open-weights/docs/rfcs/0023-people-review.md) can flag affected decisions without resubmitting work.

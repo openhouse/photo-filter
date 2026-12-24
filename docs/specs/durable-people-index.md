@@ -1,27 +1,32 @@
 # Durable people index acceptance criteria
 
-Draft for [RFC 0010](../../rfcs/0010-durable-people-index.md). The current [service](../../backend/services/people-index.js) publishes in memory. The durable behavior below is proposed.
+The [bulk service](../../backend/services/people-index.js) implements [RFC 0010](../../rfcs/0010-durable-people-index.md). A new selection reads the active exports and any [reviewed name corrections](people-refresh.md). Offline tests use synthetic inputs. Live-library acceptance remains open.
 
 ## PF1 · Source identity and publication
 
-1. Keep [RFC 0008](../../rfcs/0008-content-addressed-people-index.md) source precedence, normalization, ordered paths and byte digests. Reject an unreadable or malformed active source. Recheck the manifest and source stability across the build. Retry a changing export without publishing a mixture.
-2. Use a versioned private cache directory outside exports, Git and watched trees. Bind the corpus hash, resolver version, schema, payload length, payload digest, counts and build time. Use a new format prefix and a schema bump for incompatible matching changes. Restrict directory and file access to the owner. Never put names, paths or contact details in metrics.
-3. On verification, hash all active bytes even if timestamps match. Reuse an intact disk image only if the complete binding agrees. Rebuild on corruption. A forced refresh must parse the sources even during a concurrent verify. Serialize writers and coalesce equivalent work.
-4. Flush and validate a same-volume temporary generation. Atomically publish its manifest pointer and sync the parent. On a crash, ignore incomplete candidates. Pin an immutable view for each reader and retain the last valid generation until readers release it. Never promote a failed refresh. A disk image alone cannot prove current source availability.
+1. Keep [RFC 0008](../../rfcs/0008-content-addressed-people-index.md) source precedence, normalization, ordered paths and byte digests. Fail on unreadable or malformed sources. Recheck the manifest and file identity, size and change times after the build. Retry detected drift up to three total attempts. Never publish mixed generations.
+2. Use `PF_LOCAL_ROOT/.people-index-v1` outside exports, Git and watched trees. The HTTP schema remains v1. Internal cache format v2 binds a resolver revision, locale, schema, payload size and SHA-256, corpus digest, counts and generation time. Reject unsafe permissions. Keep directories and files owner-only.
+3. Recheck all source bytes before reuse even if timestamps match. A valid disk image cannot establish availability of the sources. Rebuild a corrupt payload. Force must parse even when a verification is running. Serialize writers with an OS file lock and coalesce equivalent work.
+4. The [disk writer](../../backend/services/people-cache.js) flushes and verifies the new payload and temporary manifest in the same directory, renames the manifest to `current.json` and syncs the parent. Ignore incomplete generations. Readers retain a private immutable view. On failure preserve earlier verified answers for pinned reads.
+5. Include the correction file in the digest and source count when active. Refuse stale or corrupt corrections. The [refresh operation](../../rfcs/0011-people-refresh.md) updates only the bulk view. `PF_PEOPLE_DISK_CACHE=0` selects in-memory operation while retaining the correction policy.
 
 ## PF2 · Wire agreement
 
-Keep the v1 [page example](../../evals/people-page.json) and the existing routes. Resolver changes that alter answers require a new schema. Expose build state, verification time, schema, digest, counts and last error code through aggregate diagnostics. Export freshness remains unknown absent an upstream revision.
+Preserve the [v1 example](../../evals/people-page.json) and existing routes. The bulk service uses the existing ambiguity status for distinct known asset UUIDs on the same exported or generated lookup key. Distinguish affected corpora from older unguarded answers in the digest. Keep repeated memberships for the same asset and legacy observations lacking contradictory IDs.
 
 | Request or outcome | Required response |
 | --- | --- |
 | POST `/api/photos/by-filenames/persons` | Ordered `filenames`, at most 500. Above that return 400. No silent truncation. |
 | First page | `refresh=verify` or explicit `force`. Return `meta.schemaVersion`, `corpusSha256`, counts, `indexStatus` and `sourceFreshness`. |
 | Subsequent page | `refresh=snapshot` and pinned `expectedCorpusSha256`. No source scan. Absent index or changed digest returns 409 with `PEOPLE_INDEX_UNAVAILABLE` or `PEOPLE_CORPUS_MISMATCH`. |
-| Per-name result | Echo the filename. Give `resolvedFilename` and a deterministic union of people for an exact key or a unique alias. An exact key wins. Distinct candidates are ambiguous. |
-| Unresolved | Status `missing`, `ambiguous` or `invalid`, null resolution and empty array. Preserve status. An empty array alone proves nothing. |
-| Failure | No sources returns 503 `PEOPLE_INDEX_NO_SOURCES`. Fail verification on read errors. Keep last good pinned reads isolated from failures. |
+| Per-name result | Echo the normalized filename. Give `resolvedFilename` and a deterministic union for an exact key or unique filename alias. Exact wins. A reviewed correction replaces previous names for the matching asset. |
+| Unresolved | Status `missing`, `ambiguous` or `invalid`, null resolution and empty array. An empty array alone proves nothing. |
+| Failure | No active sources returns 503 `PEOPLE_INDEX_NO_SOURCES`. Fail verification on read errors. Keep last good pinned reads isolated from failures. |
+
+GET `/api/photos/people-index/status` reports `storage`, `refreshing`, `verifiedAt`, `lastVerification` (disk or parsed), `lockWaitMs`, generation time, schema, digest, counts and the last error code and time. Keep paths and names out of diagnostics. `sourceFreshness` stays `unknown` even after a supervised metadata read.
 
 ## PF3 · Release gates
 
-Run the [operator checks](../../skills/verify-people-index/SKILL.md). Also inject termination before and after publication, concurrent readers on two generations, same-size edits with preserved timestamps, tampered cache bytes, vanished sources and a legacy client. Require deterministic parity, one publication per successful build and no mixed page. Measure cold parsing, verified disk reuse and warm p50/p95 latency separately. Record CPU, memory, source reads and queue delay. Warm lookup timings cannot establish end-to-end selection speed.
+Run the [operator checks](../../skills/verify-people-index/SKILL.md). Exercise abrupt termination before and after publication, concurrent readers, same-size edits with restored timestamps, corruption, missing sources, prior pins, stale corrections and legacy HTTP clients. Require no mixed page and no promotion of partial work.
+
+Run `npm run evals:people-performance`. In two fresh processes require the same 170,000 synthetic answers, one source read each and 340 pages without further source reads. Compare setup time, warm page latency, process CPU, peak memory and writer lock wait separately. [Recorded timings](../../wiki/people-index.md) establish a service baseline. Measure production decisions per hour independently.

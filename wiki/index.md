@@ -10,4 +10,4 @@ relations: [{type: uses_method, target: photo-filter-people-index, href: people-
 # Photo Filter knowledge wiki
 
 Start with [How do we know which names belong to a photograph?](people-index.md).
-The [graph](graph.json) records the proposal, its companion and the checks a reader can reproduce. Only synthetic evidence belongs here.
+Follow [a restart](../rfcs/0010-durable-people-index.md) or [a name change](../rfcs/0011-people-refresh.md) through the [graph](graph.json). The [operator guide](../skills/verify-people-index/SKILL.md) separates reproducible offline checks from the local library preview. Only synthetic evidence belongs here.

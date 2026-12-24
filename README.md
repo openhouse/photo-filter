@@ -4,7 +4,11 @@
 
 This monorepo contains both the Ember.js frontend and the Express.js backend of the Photo Filter Application. It enables browsing, filtering, and exporting photos from your macOS Photos library.
 
-For people tags, start with the [knowledge wiki](wiki/index.md), [proposed index recovery](rfcs/0010-durable-people-index.md) and `npm run evals:people-index`.
+## People tags
+
+The [bulk index](rfcs/0010-durable-people-index.md) verifies the active export bytes on startup of a new lookup and can reuse a private disk generation. Set `PF_PEOPLE_DISK_CACHE=0` before starting the backend to keep the index in memory only. The [knowledge wiki](wiki/index.md) explains the checks and measurements.
+
+Run `npm run evals:people-index` and `npm run evals:people-performance` with synthetic inputs. Separately, `npm run people:sync` **reads the local Photos library** and previews name changes for assets already in the exports. Read the [refresh procedure](docs/specs/people-refresh.md) before applying a reviewed preview. Published edits affect new bulk verifications. Existing Photo Select decisions and the legacy single-file API remain unchanged.
 
 ## Project Structure
 

@@ -46,7 +46,10 @@ export async function getPeopleByFilenames(req, res) {
     );
   } catch (error) {
     if ((error?.statusCode ?? 500) >= 500) {
-      console.error("Error resolving people index:", error);
+      console.error(
+        "Error resolving people index:",
+        error.code || "PEOPLE_INDEX_ERROR",
+      );
     }
     return sendError(res, error);
   }
@@ -62,7 +65,10 @@ export async function refreshPeopleIndex(req, res) {
     await service.refresh({ mode });
     return res.json({ data: service.status() });
   } catch (error) {
-    console.error("Error refreshing people index:", error);
+    console.error(
+      "Error refreshing people index:",
+      error.code || "PEOPLE_INDEX_ERROR",
+    );
     return sendError(res, error);
   }
 }

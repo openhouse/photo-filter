@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { createReadStream } from "node:fs";
 import fs from "fs-extra";
 import os from "node:os";
@@ -234,5 +235,231 @@ describe("content-addressed people index", () => {
         "20990101T000000000000Z-DSCF1000.jpg",
       ),
     ).toMatchObject({ status: "ambiguous", people: [] });
+  });
+});
+
+describe("private durable generation", () => {
+  let root, source, cacheDir, builds, options;
+  const file = "20260101T000000000000Z-test.jpg";
+  const row = (name) => ({ file_basename: file, original_filename: "test.jpg", persons: [name] });
+  const current = () => fs.readJson(path.join(cacheDir, "current.json"));
+  beforeEach(async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), "pf-durable-"));
+    cacheDir = path.join(root, "cache");
+    source = await writeSource(root, "albums/private/photos.json", [row("A")]);
+    builds = 0;
+    options = {
+      cacheDir,
+      listSources: async () => [source],
+      async buildSnapshot(sources) {
+        builds++;
+        return buildPeopleSnapshot(sources);
+      },
+    };
+  });
+
+  afterEach(async () => fs.remove(root));
+
+  it("recovers the exact result from private storage and skips parsing, even after a competing publication", async () => {
+    const names = [file, "20990101T000000000000Z-test.jpg", "missing", "../bad"];
+    const [first, second] = await Promise.all(
+      [1, 2].map(() => createPeopleIndexService(options).resolve(names)),
+    );
+    const run = createPeopleIndexService(options);
+    const restarted = await run.resolve(names);
+    expect(restarted.data).toEqual(first.data);
+    expect(restarted.data).toEqual(second.data);
+    expect(restarted.meta.indexStatus).toBe("verified");
+    expect(run.status()).toMatchObject({
+      storage: "disk",
+      lastVerification: "disk",
+      verifiedAt: expect.any(String),
+    });
+    expect(builds).toBe(1);
+    expect((await fs.stat(cacheDir)).mode & 0o777).toBe(0o700);
+    for (const name of await fs.readdir(cacheDir)) {
+      expect((await fs.stat(path.join(cacheDir, name))).mode & 0o077).toBe(0);
+    }
+    expect(JSON.stringify(run.status())).not.toContain("private");
+    await run.refresh({ mode: "force" });
+    expect(builds).toBe(2);
+  });
+
+  it("rehashes source bytes after a same-size edit, rejects missing sources and never trusts an old generation alone", async () => {
+    const run = createPeopleIndexService(options);
+    const first = await run.resolve([file]);
+    const before = await fs.stat(source.absolutePath);
+    await fs.writeJson(source.absolutePath, [row("B")], { spaces: 2 });
+    await fs.utimes(source.absolutePath, before.atime, before.mtime);
+    const second = await createPeopleIndexService(options).resolve([file]);
+    expect(second.meta.corpusSha256).not.toEqual(first.meta.corpusSha256);
+    expect(second.data[0].people).toEqual(["B"]);
+    await fs.unlink(source.absolutePath);
+    await expect(run.refresh()).rejects.toThrow();
+    expect(run.status().lastRefreshError.code).toBeTruthy();
+    expect(JSON.stringify(run.status())).not.toContain(root);
+    expect(
+      (await run.resolve([file], { refresh: "snapshot", expectedCorpusSha256: first.meta.corpusSha256 }))
+        .data,
+    ).toEqual(first.data);
+    await expect(
+      createPeopleIndexService({ ...options, listSources: async () => [] }).refresh(),
+    ).rejects.toMatchObject({ code: "PEOPLE_INDEX_NO_SOURCES" });
+  });
+
+  it("rebuilds after tampering with the payload or manifest and ignores unpublished files", async () => {
+    await createPeopleIndexService(options).refresh();
+    const meta = await current();
+    await fs.writeFile(path.join(cacheDir, "abandoned.tmp"), "bad");
+    await createPeopleIndexService(options).refresh();
+    expect(builds).toBe(1);
+    await fs.writeFile(path.join(cacheDir, meta.file), "corrupt");
+    expect((await createPeopleIndexService(options).resolve([file])).data[0].people).toEqual(["A"]);
+    expect(builds).toBe(2);
+    await fs.writeJson(path.join(cacheDir, "current.json"), { ...(await current()), entryCount: 0 });
+    await createPeopleIndexService(options).refresh();
+    expect(builds).toBe(3);
+  });
+
+  it("serializes a forced parse behind a verify and still serves old readers", async () => {
+    const run = createPeopleIndexService(options);
+    const { snapshot } = await run.refresh();
+    const verify = run.refresh();
+    const forced = run.refresh({ mode: "force" });
+    const peer = run.refresh({ mode: "force" });
+    expect(run.status().refreshing).toBe(true);
+    const pinned = await run.resolve([file], {
+      refresh: "snapshot",
+      expectedCorpusSha256: snapshot.corpusSha256,
+    });
+    expect(pinned.data[0].people).toEqual(["A"]);
+    expect((await verify).indexStatus).toBe("verified");
+    expect((await forced).indexStatus).toBe("forced");
+    expect((await peer).indexStatus).toBe("forced");
+    expect(builds).toBe(2);
+    expect(run.status().refreshing).toBe(false);
+  });
+
+  it("retries source drift before promoting and preserves the last publication after a malformed refresh", async () => {
+    const run = createPeopleIndexService({
+      ...options,
+      async buildSnapshot(sources) {
+        const result = await options.buildSnapshot(sources);
+        if (builds === 1) await fs.writeJson(source.absolutePath, [row("B")]);
+        return result;
+      },
+    });
+    expect((await run.resolve([file])).data[0].people).toEqual(["B"]);
+    const committed = await current();
+    await fs.writeFile(source.absolutePath, "broken json");
+    await expect(run.refresh()).rejects.toThrow();
+    expect(await current()).toEqual(committed);
+    expect(run.status().corpusSha256).toBe(committed.corpusSha256);
+  });
+
+  it("rejects a symlink cache and supports explicit memory fallback", async () => {
+    await fs.symlink(root, cacheDir);
+    await expect(createPeopleIndexService(options).refresh()).rejects.toThrow();
+    const run = createPeopleIndexService({ ...options, cacheDir: null });
+    await run.refresh();
+    expect(run.status().storage).toBe("memory");
+    expect(await fs.pathExists(path.join(root, "current.json"))).toBe(false);
+  });
+
+  it("recovers on either side of the pointer switch after abrupt writer termination", async () => {
+    const first = await createPeopleIndexService(options).refresh();
+    const old = first.snapshot.corpusSha256;
+    await fs.writeJson(source.absolutePath, [row("B")]);
+    for (const cutoff of ["before", "after"]) {
+      const code = `
+        const {createPeopleIndexService} = await import(process.argv[1]);
+        const {cacheDir, source, cutoff} = JSON.parse(process.argv[2]);
+        let reads = 0;
+        const service = createPeopleIndexService({
+          cacheDir,
+          listSources: async () => {
+            if (++reads === 2 && cutoff==="before") process.exit(70);
+            return [source];
+          }
+        });
+        await service.refresh({mode:"force"});
+        process.exit(71);
+      `;
+      const child = spawnSync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          code,
+          new URL("../../services/people-index.js", import.meta.url).href,
+          JSON.stringify({ source, cacheDir, cutoff }),
+        ],
+        { env: { ...process.env, PF_ENV_FILE: "/dev/null" }, timeout: 3000 },
+      );
+      expect(child.status).toBe(cutoff === "before" ? 70 : 71);
+      if (cutoff === "before") expect((await current()).corpusSha256).toBe(old);
+      else expect((await current()).corpusSha256).not.toBe(old);
+    }
+    const fresh = await createPeopleIndexService(options).resolve([file]);
+    expect(fresh.data[0].people).toEqual(["B"]);
+    expect(fresh.meta.indexStatus).toBe("verified");
+    expect(builds).toBe(1);
+  });
+
+  it("protects records from a mutating reader on disk reuse and rejects malformed rows", async () => {
+    await createPeopleIndexService(options).refresh();
+    const run = createPeopleIndexService(options);
+    const { snapshot } = await run.refresh();
+    const alias = "20990101T000000000000Z-test.jpg";
+    snapshot.aliases.get("test").clear();
+    expect(lookupPeopleInSnapshot(snapshot, alias).people).toEqual(["A"]);
+    expect(() => snapshot.exact.clear()).toThrow();
+    await fs.writeJson(source.absolutePath, [null]);
+    await expect(run.refresh()).rejects.toMatchObject({ code: "PEOPLE_INDEX_INVALID_SOURCE" });
+    await fs.unlink(source.absolutePath);
+    await expect(buildPeopleSnapshot([source])).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("holds semantic and exact collisions only when distinct known UUIDs contradict membership", async () => {
+    const a = "A1234567-1234-1234-1234-1234567890AB";
+    const b = "B1234567-1234-1234-1234-1234567890AB";
+    const alias = "20990101T000000000000Z-test.jpg";
+    const rows = [{ ...row("A"), uuid: a }, { ...row("B"), uuid: a.toLowerCase() }, { ...row("C") }];
+    await fs.writeJson(source.absolutePath, rows);
+    const names = [file, alias];
+    const ok = await createPeopleIndexService(options).resolve(names);
+    expect(ok.data.map((r) => r.people)).toEqual([
+      ["A", "B", "C"],
+      ["A", "B", "C"],
+    ]);
+    await fs.writeJson(source.absolutePath, [...rows, { ...row("D"), uuid: b }]);
+    const held = await createPeopleIndexService(options).resolve(names);
+    expect(held.data).toEqual(
+      names.map((filename) => ({
+        filename,
+        status: "ambiguous",
+        people: [],
+        resolvedFilename: null,
+      })),
+    );
+    expect((await createPeopleIndexService(options).resolve(names)).data).toEqual(held.data);
+    // Distinct asset identities can also share a timestamp/name even when
+    // their physical exported filenames differ.
+    const date = "2026-01-01T00:00:00.000000Z";
+    await fs.writeJson(source.absolutePath, [
+      { ...row("A"), file_basename: "first.jpg", uuid: a, date },
+      { ...row("B"), file_basename: "second.jpg", uuid: b, date },
+    ]);
+    const conflict = await createPeopleIndexService(options).resolve([
+      ...names,
+      "first.jpg",
+      "second.jpg",
+    ]);
+    expect(conflict.data.every((r) => r.status === "ambiguous" && r.people.length === 0)).toBe(true);
+    await fs.writeJson(source.absolutePath, [
+      { ...row("A"), uuid: a, date },
+      { ...row("B"), uuid: b, date: "2026-01-02T00:00:00.000000Z" },
+    ]);
+    expect((await createPeopleIndexService(options).resolve([file])).data[0].status).toBe("ambiguous");
   });
 });

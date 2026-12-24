@@ -1,10 +1,20 @@
 import crypto from "node:crypto";
 import { createReadStream } from "node:fs";
 import path from "node:path";
-import { Transform } from "node:stream";
+import { Transform, Writable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { verifyPeopleGeneration } from "./people-cache.js";
 import { fileURLToPath } from "node:url";
 import fs from "fs-extra";
 import StreamArray from "stream-json/streamers/StreamArray.js";
+import {
+  appendPeopleOverlay,
+  isOverlay,
+  isUUID,
+  loadPeopleOverlay,
+  requireSync,
+  sourceBinding,
+} from "../scripts/people-sync-overlay.js";
 import { getLocalRoot } from "../config/storage-paths.js";
 import { buildExportedFilename } from "../utils/exported-filename.js";
 import {
@@ -30,7 +40,7 @@ function normalizeRelativePath(value) {
   return String(value).split(path.sep).join("/").normalize("NFC");
 }
 
-async function scanSource(source, openSource, onPhoto) {
+export async function scanSource(source, openSource, onPhoto) {
   const hash = crypto.createHash("sha256");
   const tap = new Transform({
     transform(chunk, _encoding, callback) {
@@ -38,16 +48,29 @@ async function scanSource(source, openSource, onPhoto) {
       callback(null, chunk);
     },
   });
-  const stream = openSource(source.absolutePath)
-    .pipe(tap)
-    .pipe(StreamArray.withParser());
-  try {
-    for await (const { value } of stream) {
-      if (value) onPhoto(value, source);
-    }
-  } finally {
-    stream.destroy?.();
-  }
+  const sink = new Writable({
+    objectMode: true,
+    write({ value }, _encoding, done) {
+      try {
+        if (!value || typeof value !== "object" || Array.isArray(value)) {
+          throw indexError(
+            "PEOPLE_INDEX_INVALID_SOURCE",
+            "Invalid photo metadata record",
+          );
+        }
+        onPhoto(value, source);
+      } catch (error) {
+        return done(error);
+      }
+      done();
+    },
+  });
+  await pipeline(
+    openSource(source.absolutePath),
+    tap,
+    StreamArray.withParser(),
+    sink,
+  );
   return hash.digest("hex");
 }
 
@@ -61,7 +84,7 @@ export async function buildPeopleSnapshot(
       relativePath: normalizeRelativePath(source.relativePath),
     }))
     .sort((a, b) => a.relativePath.localeCompare(b.relativePath));
-  if (ordered.length === 0) {
+  if (!ordered.some((source) => !isOverlay(source))) {
     throw indexError(
       "PEOPLE_INDEX_NO_SOURCES",
       "No active photos.json sources were found",
@@ -71,10 +94,21 @@ export async function buildPeopleSnapshot(
   const exact = new Map();
   const aliases = new Map();
   const records = new Map();
+  const owners = new Map();
+  const conflicts = new Set();
   const manifest = [];
   let entryCount = 0;
 
+  const overlay = await loadPeopleOverlay(ordered.find(isOverlay), openSource);
   for (const source of ordered) {
+    if (isOverlay(source)) {
+      manifest.push({
+        relativePath: source.relativePath,
+        sourceSha256: overlay.sourceSha256,
+        albumUUID: source.albumUUID,
+      });
+      continue;
+    }
     const sourceSha256 = await scanSource(source, openSource, (photo) => {
       const exported = resolvePhotoBasename(photo);
       if (!exported) return;
@@ -85,6 +119,15 @@ export async function buildPeopleSnapshot(
             filename: generated.filename,
             key: generated.lookupKey,
           };
+      // Legacy rows may lack an asset ID. Only conflicting known owners
+      // disprove the previous assumption of repeated album membership.
+      if (isUUID(photo.uuid)) {
+        const id = photo.uuid.toLowerCase();
+        for (const key of [exported.key, semantic.key]) {
+          if (owners.has(key) && owners.get(key) !== id) conflicts.add(key);
+          else owners.set(key, id);
+        }
+      }
       let record = records.get(semantic.key);
       if (!record) {
         record = {
@@ -94,7 +137,8 @@ export async function buildPeopleSnapshot(
         };
         records.set(semantic.key, record);
       }
-      for (const person of extractPersons(photo)) record.people.add(person);
+      const names = overlay?.overrides.get(photo.uuid) ?? extractPersons(photo);
+      for (const person of names) record.people.add(person);
       record.albumUUIDs.add(source.albumUUID);
       if (!exact.has(exported.key)) exact.set(exported.key, record);
       if (!exact.has(semantic.key)) exact.set(semantic.key, record);
@@ -116,8 +160,21 @@ export async function buildPeopleSnapshot(
     });
   }
 
+  if (overlay)
+    requireSync(
+      overlay.body.sourcesSha256 ===
+        sourceBinding(manifest.filter((source) => !isOverlay(source))),
+      "STALE",
+    );
   const corpus = crypto.createHash("sha256");
   corpus.update(CORPUS_SALT);
+  // Preserve existing v1 pins for unambiguous exports only. An older
+  // unguarded union must never satisfy a pin for a held record.
+  if (conflicts.size) corpus.update("conflicting-asset-ids-v1\0");
+  for (const key of conflicts) {
+    exact.get(key).ambiguous = true;
+    if (records.has(key)) records.get(key).ambiguous = true;
+  }
   for (const source of manifest) {
     corpus.update(source.relativePath);
     corpus.update("\0");
@@ -129,9 +186,12 @@ export async function buildPeopleSnapshot(
     [...records.values()].map((record) => [
       record,
       Object.freeze({
-        resolvedFilename: record.resolvedFilename,
+        ambiguous: !!record.ambiguous,
+        resolvedFilename: record.ambiguous ? null : record.resolvedFilename,
         people: Object.freeze(
-          [...record.people].sort((a, b) => a.localeCompare(b)),
+          record.ambiguous
+            ? []
+            : [...record.people].sort((a, b) => a.localeCompare(b)),
         ),
         albumUUIDs: Object.freeze([...record.albumUUIDs]),
       }),
@@ -165,6 +225,7 @@ export async function buildPeopleSnapshot(
 }
 
 function result(filename, status, record = null) {
+  if (record?.ambiguous) status = "ambiguous";
   return {
     filename,
     resolvedFilename: record?.resolvedFilename ?? null,
@@ -186,7 +247,11 @@ export function lookupPeopleInSnapshot(snapshot, rawFilename) {
   if (!original) return result(normalized.filename, "missing");
   const candidates = snapshot.aliases.get(original.key) ?? new Map();
   if (candidates.size === 1) {
-    return result(normalized.filename, "alias", candidates.values().next().value);
+    return result(
+      normalized.filename,
+      "alias",
+      candidates.values().next().value,
+    );
   }
   if (candidates.size > 1) return result(normalized.filename, "ambiguous");
   return result(normalized.filename, "missing");
@@ -202,12 +267,12 @@ export async function listActivePeopleSources() {
   const backendData = process.env.PF_PEOPLE_METADATA_ROOT
     ? path.resolve(process.env.PF_PEOPLE_METADATA_ROOT)
     : path.join(backendRoot, "data");
-  const entries = (await fs.readdir(albumsDir, { withFileTypes: true }).catch(
-    (error) => {
+  const entries = (
+    await fs.readdir(albumsDir, { withFileTypes: true }).catch((error) => {
       if (error?.code === "ENOENT") return [];
       throw error;
-    },
-  ))
+    })
+  )
     .filter((entry) => entry.isDirectory())
     .sort((a, b) => a.name.localeCompare(b.name));
   const sources = [];
@@ -230,7 +295,12 @@ export async function listActivePeopleSources() {
       [path.join(backendData, "photos.json"), "backend-data/photos.json"],
     ];
     for (const [absolutePath, relativePath] of candidates) {
-      if (!(await fs.pathExists(absolutePath))) continue;
+      try {
+        await fs.stat(absolutePath);
+      } catch (error) {
+        if (error.code === "ENOENT") continue;
+        throw error;
+      }
       const key = path.resolve(absolutePath);
       if (!seen.has(key)) {
         seen.add(key);
@@ -243,49 +313,105 @@ export async function listActivePeopleSources() {
       break;
     }
   }
-  return sources;
+  return appendPeopleOverlay(sources, localRoot);
+}
+
+// Object.freeze alone cannot protect a Map. Expose lookups only, including
+// on the deserialized copy whose original frozen attributes were not saved.
+function readOnlySnapshot(value) {
+  const { exact, aliases } = value;
+  function freezeRow(row) {
+    if (Object.isFrozen(row)) return;
+    Object.freeze(row.people);
+    Object.freeze(row.albumUUIDs);
+    Object.freeze(row);
+  }
+  for (const row of exact.values()) freezeRow(row);
+  for (const group of aliases.values()) {
+    for (const row of group.values()) freezeRow(row);
+  }
+  return Object.freeze({
+    ...value,
+    sources: Object.freeze(value.sources.map((row) => Object.freeze(row))),
+    exact: Object.freeze({ get: (key) => exact.get(key) }),
+    aliases: Object.freeze({
+      get: (key) => {
+        const candidates = aliases.get(key);
+        return candidates && new Map(candidates);
+      },
+    }),
+  });
 }
 
 export function createPeopleIndexService({
   listSources = listActivePeopleSources,
   buildSnapshot = buildPeopleSnapshot,
+  cacheDir = listSources === listActivePeopleSources &&
+  process.env.PF_PEOPLE_DISK_CACHE !== "0"
+    ? path.join(getLocalRoot(), ".people-index-v1")
+    : null,
 } = {}) {
   let snapshot = null;
   let lastRefreshError = null;
-  let refreshPromise = null;
+  let lockWaitMs = null;
+  let lastVerification = null;
+  let verifiedAt = null;
+  let tail = null;
+
+  async function verify(mode) {
+    try {
+      const force = mode === "force";
+      const result = cacheDir
+        ? await verifyPeopleGeneration({
+            dir: cacheDir,
+            listSources,
+            buildSnapshot,
+            schemaVersion: PEOPLE_INDEX_SCHEMA_VERSION,
+            force,
+          })
+        : { snapshot: await buildSnapshot(await listSources()), reused: false };
+      const unchanged =
+        !force && snapshot?.corpusSha256 === result.snapshot.corpusSha256;
+      if (!unchanged) snapshot = readOnlySnapshot(result.snapshot);
+      lastRefreshError = null;
+      lockWaitMs = result.lockWaitMs ?? null;
+      lastVerification = result.reused ? "disk" : "parsed";
+      verifiedAt = new Date().toISOString();
+      return {
+        snapshot,
+        indexStatus: force
+          ? "forced"
+          : unchanged || result.reused
+            ? "verified"
+            : "rebuilt",
+      };
+    } catch (error) {
+      lastRefreshError = {
+        at: new Date().toISOString(),
+        code: error.code || "PEOPLE_INDEX_ERROR",
+      };
+      throw error;
+    }
+  }
 
   async function refresh({ mode = "verify" } = {}) {
     if (mode !== "verify" && mode !== "force") {
       throw indexError("INVALID_REFRESH_MODE", "Invalid refresh mode", 400);
     }
-    if (refreshPromise) return refreshPromise;
-    refreshPromise = (async () => {
-      try {
-        const candidate = await buildSnapshot(await listSources());
-        const unchanged =
-          mode !== "force" &&
-          snapshot?.corpusSha256 === candidate.corpusSha256;
-        if (!unchanged) snapshot = candidate;
-        lastRefreshError = null;
-        return {
-          snapshot,
-          indexStatus: unchanged
-            ? "verified"
-            : mode === "force"
-              ? "forced"
-              : "rebuilt",
-        };
-      } catch (error) {
-        lastRefreshError = {
-          at: new Date().toISOString(),
-          message: error?.message ?? String(error),
-        };
-        throw error;
-      } finally {
-        refreshPromise = null;
-      }
-    })();
-    return refreshPromise;
+    // A force can satisfy a verify, never the reverse. A failed predecessor
+    // must not prevent the next queued verification.
+    if (tail && (tail.mode === mode || tail.mode === "force"))
+      return tail.promise;
+    const previous = tail?.promise;
+    const job = { mode };
+    tail = job;
+    job.promise = Promise.resolve(previous)
+      .catch(() => {})
+      .then(() => verify(mode))
+      .finally(() => {
+        if (tail === job) tail = null;
+      });
+    return job.promise;
   }
 
   async function selectSnapshot({
@@ -346,7 +472,11 @@ export function createPeopleIndexService({
         generatedAt: snapshot?.generatedAt ?? null,
         sourceCount: snapshot?.sourceCount ?? 0,
         entryCount: snapshot?.entryCount ?? 0,
-        sources: snapshot?.sources ?? [],
+        storage: cacheDir ? "disk" : "memory",
+        refreshing: Boolean(tail),
+        lockWaitMs,
+        verifiedAt,
+        lastVerification,
         sourceFreshness: "unknown",
         lastRefreshError,
       };
