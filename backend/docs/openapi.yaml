@@ -29,6 +29,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "500":
           $ref: "#/components/responses/InternalError"
+  /api/photos/by-filename/{filename}/persons:
+    $ref: "#/paths/~1api~1people~1by-filename~1{filename}"
   /api/people/by-filename:
     get:
       summary: Query variant
@@ -99,11 +101,12 @@ components:
             $ref: "#/components/schemas/ErrorResponse"
   headers:
     XPFResolve:
-      description: Indicates where the people data was sourced from.
+      description: A first indexed hit reports json and a recent repeat reports cache.
       schema:
         type: string
-        enum: [cache, disk, json, miss, invalid, error]
+        enum: [cache, json, miss, invalid, error]
     XPFMissReason:
       description: Provides additional context when a filename could not be resolved.
       schema:
         type: string
+        enum: [json, ambiguous, uninitialized]

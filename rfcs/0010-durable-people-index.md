@@ -18,7 +18,7 @@ relations: [{type: uses_method, target: photo-filter-people-index, href: ../wiki
 A photographer should be able to restart Photo Filter without paying the cost
 of parsing every album again. The [bulk index](0008-content-addressed-people-index.md)
 resolved hundreds of filenames in one call but lost its state on exit.
-The older single-file route can repeatedly scan an album and queue readers
+The earlier single-file route repeatedly scanned an album and queued readers
 behind one another.
 
 ## Decision
@@ -46,7 +46,17 @@ no usable names. Keep missing, ambiguous and invalid results distinct.
 Merge repeated album observations unless distinct known asset UUIDs
 contradict the match. In that case report ambiguity. [RFC 0011](0011-people-refresh.md)
 defines how reviewed corrections supersede older labels. Preserve the
-existing single-file API.
+existing single-file response shape.
+
+## Single-file follow-up
+
+The [three GET routes](../backend/docs/people-by-filename.md) use the same
+verified index and apply reviewed updates. Concurrent requests share one
+verification. Subsequent names use the in-memory maps for 60 seconds.
+An automatic GET recheck can advance that view while a bulk reader keeps
+its pin. Explicit verification publishes to both. A failed verification
+blocks stale GET results. See [PF4](../docs/specs/durable-people-index.md#pf4--single-filename-lookups)
+and the [HTTP measurements](../wiki/people-index.md#how-fast-is-one-filename).
 
 ## Rollout and proof
 

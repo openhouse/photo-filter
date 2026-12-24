@@ -24,7 +24,7 @@ import {
   normalizeLookupFilename,
   normalizeOriginalName,
   resolvePhotoBasename,
-} from "../controllers/api/filename-controller.js";
+} from "../utils/people-filename.js";
 
 export const PEOPLE_INDEX_SCHEMA_VERSION = 1;
 const CORPUS_SALT = "photo-filter-people-index-v1\0";
@@ -267,16 +267,16 @@ export function lookupPeopleInSnapshot(snapshot, rawFilename) {
 
   const original = createOriginalLookup(normalized.filename);
   if (!original) return result(normalized.filename, "missing");
-  const candidates = snapshot.aliases.get(original.key) ?? new Map();
-  if (candidates.size === 1) {
-    return result(
-      normalized.filename,
-      "alias",
-      candidates.values().next().value,
-    );
+  if (snapshot.aliases.resolve) {
+    return snapshot.aliases.resolve(normalized.filename, original.key);
   }
-  if (candidates.size > 1) return result(normalized.filename, "ambiguous");
-  return result(normalized.filename, "missing");
+  return aliasResult(normalized.filename, snapshot.aliases.get(original.key));
+}
+
+function aliasResult(filename, candidates) {
+  if (!candidates?.size) return result(filename, "missing");
+  if (candidates.size > 1) return result(filename, "ambiguous");
+  return result(filename, "alias", candidates.values().next().value);
 }
 
 export async function listActivePeopleSources() {
@@ -361,11 +361,15 @@ function readOnlySnapshot(value) {
         const candidates = aliases.get(key);
         return candidates && new Map(candidates);
       },
+      // Keep get() defensive for map readers. Lookups never copy a
+      // potentially large group of repeated camera filenames.
+      resolve: (filename, key) => aliasResult(filename, aliases.get(key)),
     }),
   });
 }
 
 export function createPeopleIndexService({
+  now = () => performance.now(),
   listSources = listActivePeopleSources,
   buildSnapshot = buildPeopleSnapshot,
   cacheDir = listSources === listActivePeopleSources &&
@@ -373,19 +377,27 @@ export function createPeopleIndexService({
     ? path.join(getLocalRoot(), ".people-index-v1")
     : null,
 } = {}) {
+  // Explicit refresh publishes the bulk page pin. Automatic GET verification
+  // can advance the filename view without invalidating an active page sequence.
   let snapshot = null;
+  let latest = null;
+  let filenameDeadline = 0;
+  let filenameError = null;
+  let filenameVerifiedAt = null;
   let lastRefreshError = null;
   let lockWaitMs = null;
   let lastVerification = null;
   let verifiedAt = null;
   let tail = null;
 
-  async function verify(mode) {
+  async function verify(job) {
+    const { mode } = job;
     try {
       const force = mode === "force";
       const result = cacheDir
         ? await verifyPeopleGeneration({
             dir: cacheDir,
+            resident: latest,
             listSources,
             buildSnapshot,
             schemaVersion: PEOPLE_INDEX_SCHEMA_VERSION,
@@ -394,13 +406,23 @@ export function createPeopleIndexService({
         : { snapshot: await buildSnapshot(await listSources()), reused: false };
       const unchanged =
         !force && snapshot?.corpusSha256 === result.snapshot.corpusSha256;
-      if (!unchanged) snapshot = readOnlySnapshot(result.snapshot);
+      const reuse =
+        !force && latest?.corpusSha256 === result.snapshot.corpusSha256;
+      if (!reuse) {
+        latest = unchanged ? snapshot : readOnlySnapshot(result.snapshot);
+      }
+      filenameVerifiedAt = new Date().toISOString();
+      filenameDeadline = now() + 60_000;
+      filenameError = null;
       lastRefreshError = null;
-      lockWaitMs = result.lockWaitMs ?? null;
-      lastVerification = result.reused ? "disk" : "parsed";
-      verifiedAt = new Date().toISOString();
+      if (job.publish) {
+        snapshot = latest;
+        lockWaitMs = result.lockWaitMs ?? null;
+        lastVerification = result.reused ? "disk" : "parsed";
+        verifiedAt = filenameVerifiedAt;
+      }
       return {
-        snapshot,
+        snapshot: latest,
         indexStatus: force
           ? "forced"
           : unchanged || result.reused
@@ -408,32 +430,54 @@ export function createPeopleIndexService({
             : "rebuilt",
       };
     } catch (error) {
+      // A damaged export must not trigger a new full scan per waiting GET.
+      // Explicit POST verification always bypasses the short error cooldown.
+      filenameDeadline = now() + 1_000;
+      filenameError = error;
       lastRefreshError = {
         at: new Date().toISOString(),
         code: error.code || "PEOPLE_INDEX_ERROR",
       };
       throw error;
+    } finally {
+      if (tail === job) tail = null;
     }
   }
 
-  async function refresh({ mode = "verify" } = {}) {
+  async function enqueue(mode, publish) {
     if (mode !== "verify" && mode !== "force") {
       throw indexError("INVALID_REFRESH_MODE", "Invalid refresh mode", 400);
     }
     // A force can satisfy a verify, never the reverse. A failed predecessor
     // must not prevent the next queued verification.
-    if (tail && (tail.mode === mode || tail.mode === "force"))
+    if (tail && (tail.mode === mode || tail.mode === "force")) {
+      if (publish) tail.publish = true;
       return tail.promise;
+    }
     const previous = tail?.promise;
-    const job = { mode };
+    const job = { mode, publish };
     tail = job;
     job.promise = Promise.resolve(previous)
       .catch(() => {})
-      .then(() => verify(mode))
-      .finally(() => {
-        if (tail === job) tail = null;
-      });
+      .then(() => verify(job));
     return job.promise;
+  }
+
+  function refresh({ mode = "verify" } = {}) {
+    return enqueue(mode, true);
+  }
+
+  async function lookupFilename(filename) {
+    let view = latest;
+    if (tail || now() >= filenameDeadline) {
+      view = (await enqueue("verify", false)).snapshot;
+    } else if (filenameError) {
+      throw filenameError;
+    }
+    return {
+      ...lookupPeopleInSnapshot(view, filename),
+      corpusSha256: view.corpusSha256,
+    };
   }
 
   async function selectSnapshot({
@@ -470,6 +514,7 @@ export function createPeopleIndexService({
 
   return {
     refresh,
+    lookupFilename,
     async resolve(filenames, options = {}) {
       const selected = await selectSnapshot(options);
       return {
@@ -490,6 +535,8 @@ export function createPeopleIndexService({
       return {
         schemaVersion: PEOPLE_INDEX_SCHEMA_VERSION,
         loaded: Boolean(snapshot),
+        filenameVerifiedAt,
+        filenameCorpusSha256: latest?.corpusSha256 ?? null,
         corpusSha256: snapshot?.corpusSha256 ?? null,
         generatedAt: snapshot?.generatedAt ?? null,
         sourceCount: snapshot?.sourceCount ?? 0,

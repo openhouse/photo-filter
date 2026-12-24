@@ -312,3 +312,16 @@ test("an index saved before label validation must be parsed again", async (t) =>
   await restored.refresh();
   assert.equal(restored.status().lastVerification, "parsed");
 });
+
+test("single filename lookups follow reviewed corrections and complete withdrawals after refresh", async (t) => {
+  const { publish } = await fixture(t);
+  const service = createPeopleIndexService();
+  const get = async () => (await service.lookupFilename("one.jpg")).people;
+  assert.deepEqual(await get(), ["Old", "Other", "Past"]);
+  await publish(["Reviewed"]);
+  await service.refresh();
+  assert.deepEqual(await get(), ["Reviewed"]);
+  await publish([]);
+  await service.refresh();
+  assert.deepEqual(await get(), []);
+});

@@ -7,9 +7,10 @@ process.env.PF_ENV_FILE = "/dev/null";
 const { buildPeopleSnapshot, createPeopleIndexService } =
   await import("../backend/services/people-index.js");
 
-function fixture(rows) {
+function fixture(rows, options = {}) {
   const input = { rows, reads: 0 };
   input.service = createPeopleIndexService({
+    ...options,
     listSources: async () => input.rows === null ? [] : [{
       albumUUID: "synthetic", relativePath: "synthetic/photos.json", absolutePath: "memory",
     }],
@@ -126,4 +127,104 @@ test("the wiki connects the RFC, consumer, checks and evidence to the index", as
   assert.deepEqual(reachable, new Set(nodes.keys()));
   for (const suffix of ["spec","guide","eval","example","companion"])
     assert.ok(reachable.has("source.people-index-" + suffix));
+  for (const suffix of ["controller", "contract", "http", "performance"])
+    assert.ok(reachable.has("source.people-filename-" + suffix));
+});
+
+test("64 cold filenames share a verification, then new hits, aliases and misses need no reads", async () => {
+  const rows = Array.from({ length: 128 }, (_, i) => ({
+    file_basename: "frame-" + i + ".jpg",
+    original_filename: "original-" + i + ".jpg",
+    persons: ["Label " + i],
+  }));
+  const f = fixture(rows);
+  const batch = await Promise.all(
+    rows.slice(0, 64).map((row) => f.service.lookupFilename(row.file_basename)),
+  );
+  assert.equal(f.reads, 1);
+  assert.deepEqual(
+    batch.map((r) => r.people),
+    rows.slice(0, 64).map((r) => r.persons),
+  );
+  batch[0].people.push("changed");
+  assert.deepEqual((await f.service.lookupFilename("FRAME-0.JPG")).people, ["Label 0"]);
+  for (const row of rows.slice(64)) {
+    assert.deepEqual((await f.service.lookupFilename(row.file_basename)).people, row.persons);
+    assert.deepEqual(
+      (await f.service.lookupFilename("other-" + row.original_filename)).people,
+      row.persons,
+    );
+    assert.equal((await f.service.lookupFilename("unknown" + row.file_basename)).status, "missing");
+  }
+  assert.equal(f.reads, 1);
+});
+
+test("GET and POST coalesce on cold start and timed GET verification preserves the bulk pin", async () => {
+  let time = 0;
+  const row = { file_basename: "a.jpg", persons: ["Early"] };
+  const f = fixture([row], { now: () => time });
+  const [a, b] = await Promise.all([
+    f.service.lookupFilename("a.jpg"),
+    f.service.resolve(["a.jpg"]),
+  ]);
+  const pin = pinned(b.meta.corpusSha256);
+  assert.deepEqual(a.people, ["Early"]);
+  assert.equal(f.reads, 1);
+  f.rows = [{ ...row, persons: ["Late"] }];
+  time = 59999;
+  assert.deepEqual((await f.service.lookupFilename("a.jpg")).people, ["Early"]);
+  time = 60000;
+  const late = await Promise.all(
+    Array.from({ length: 64 }, () => f.service.lookupFilename("a.jpg")),
+  );
+  assert.ok(late.every((answer) => answer.people[0] === "Late"));
+  assert.deepEqual((await f.service.resolve(["a.jpg"], pin)).data[0].people, ["Early"]);
+  assert.equal(f.reads, 2);
+  await f.service.refresh();
+  await assert.rejects(f.service.resolve(["a.jpg"], pin), { code: "PEOPLE_CORPUS_MISMATCH" });
+  assert.deepEqual((await f.service.lookupFilename("a.jpg")).people, ["Late"]);
+  assert.equal(f.reads, 3);
+});
+
+test("a failed refresh blocks stale GETs, bounds repeat work and preserves bulk history", async () => {
+  const f = fixture([{ file_basename: "one.jpg", persons: ["Early"] }]);
+  const pin = pinned((await f.service.resolve([])).meta.corpusSha256);
+  f.rows = [{ file_basename: "one.jpg", persons: 42 }];
+  const error = { code: "PEOPLE_INDEX_INVALID_SOURCE" };
+  await assert.rejects(f.service.refresh(), error);
+  await assert.rejects(f.service.lookupFilename("one.jpg"), error);
+  await assert.rejects(f.service.lookupFilename("two.jpg"), error);
+  assert.equal(f.reads, 2);
+  assert.deepEqual((await f.service.resolve(["one.jpg"], pin)).data[0].people, ["Early"]);
+  f.rows = [{ file_basename: "two.jpg", persons: ["Late"] }];
+  await f.service.refresh();
+  assert.equal((await f.service.lookupFilename("one.jpg")).status, "missing");
+  assert.deepEqual((await f.service.lookupFilename("two.jpg")).people, ["Late"]);
+  assert.equal(f.reads, 3);
+});
+
+test("GET waits for an in-flight force and recovers after the error cooldown", async () => {
+  let time = 0;
+  const f = fixture([{ file_basename: "one.jpg", persons: ["Early"] }], { now: () => time });
+  await f.service.lookupFilename("one.jpg");
+  f.rows = [{ file_basename: "one.jpg", persons: ["Changed"] }];
+  const [, joined] = await Promise.all([
+    f.service.refresh({ mode: "force" }),
+    f.service.lookupFilename("one.jpg"),
+  ]);
+  assert.deepEqual(joined.people, ["Changed"]);
+  assert.equal(f.reads, 2);
+  f.rows = [null];
+  time = 60000;
+  await assert.rejects(f.service.lookupFilename("one.jpg"), {
+    code: "PEOPLE_INDEX_INVALID_SOURCE",
+  });
+  f.rows = [{ file_basename: "one.jpg", persons: [] }];
+  time += 999;
+  await assert.rejects(f.service.lookupFilename("one.jpg"), {
+    code: "PEOPLE_INDEX_INVALID_SOURCE",
+  });
+  time += 1;
+  assert.deepEqual((await f.service.lookupFilename("one.jpg")).people, []);
+  assert.equal(f.reads, 4);
 });

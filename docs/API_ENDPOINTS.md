@@ -26,8 +26,8 @@ The backend uses the following custom headers to communicate long-running export
 | `X-PF-Export-Started-At` | Album list/detail endpoints | ISO-8601 timestamp of the last export start, when known. |
 | `X-PF-Export-Finished-At` | Album list/detail endpoints | ISO-8601 timestamp of the last export finish, when known. |
 | `X-PF-Album-Count` | `GET /api/albums/:albumUUID/photos` responses | Number of photos returned in the payload. |
-| `X-PF-Resolve` | Filename lookup endpoints | Indicates how the lookup was satisfied: `cache`, `disk`, `json`, `miss`, `invalid`, or `error`. |
-| `X-PF-Miss-Reason` | Filename lookup endpoints (404 responses) | Additional detail such as `uninitialized` or `json`.
+| `X-PF-Resolve` | Filename lookup endpoints | Reports `cache`, `json`, `miss`, `invalid`, or `error`. |
+| `X-PF-Miss-Reason` | Filename lookup endpoints (200 misses) | `uninitialized`, `ambiguous` or `json`. |
 | `X-PF-Exporting` | Album list/detail endpoints during exports | Present and set to `1` when the export process is running and the request was rejected with HTTP 503.
 
 Unless otherwise stated, success responses use HTTP 200, validation issues use HTTP 400, missing records use HTTP 404, and unexpected errors use HTTP 500.
@@ -196,7 +196,7 @@ _Source: [`backend/controllers/api/people-controller.js`](../backend/controllers
 
 ## Filename lookup
 
-These endpoints resolve people detected in a photo when only the exported filename is known. Both forms call the same controller.
+These endpoints resolve people detected in a photo when only the exported filename is known. All three forms call the same controller.
 
 ### Lookup by path parameter
 
@@ -210,9 +210,9 @@ These endpoints resolve people detected in a photo when only the exported filena
 
 `GET /api/people/by-filename?filename=<name>`
 
-The backend normalises and validates the filename, searches cached mappings, and scans album metadata as needed. Responses:
+The backend validates the filename and uses the [shared people index](../backend/docs/people-by-filename.md). On first use or after 60 seconds it waits for one verification across callers. An explicit refresh updates the index immediately on success.
 
-- Success: HTTP 200 with `{ "filename": "20221201...jpg", "people": ["Alice", "Bob"] }`. The `X-PF-Resolve` header reveals whether the value came from cache, disk, or JSON scanning. Unknown filenames return `{ "filename": "...", "people": [] }` with `X-PF-Resolve: miss` so clients do not treat them as transport failures.
+- Success: HTTP 200 with `{ "filename": "20221201...jpg", "people": ["Alice", "Bob"] }`. The `X-PF-Resolve` header distinguishes a recent repeat from a first indexed hit. Unknown filenames return `{ "filename": "...", "people": [] }` with `X-PF-Resolve: miss` so clients do not treat them as transport failures.
 - Invalid or missing filename: HTTP 400 with `X-PF-Resolve: invalid`.
 - Errors: HTTP 500 with `X-PF-Resolve: error`.
 

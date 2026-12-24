@@ -1,6 +1,6 @@
 ---
 name: verify-people-index
-description: Verify Photo Filter's durable bulk people index, rehearse recovery, and preview or apply reviewed Apple Photos name changes.
+description: Verify Photo Filter's single-filename and bulk people index, rehearse recovery, and preview or apply reviewed Apple Photos name changes.
 ---
 
 # Verify a people index
@@ -10,8 +10,12 @@ Read [RFC 0010](../../rfcs/0010-durable-people-index.md) and [RFC 0011](../../rf
 ## Rehearse offline
 
 1. Use Node 20, Python 3 and installed workspace dependencies in an isolated checkout. From the repository root run `npm run evals:people-index`. HTTP fixtures need temporary loopback ports. The Python adapter test uses a fake database.
-2. Compare [the shared page](../../evals/people-page.json) byte for byte with Photo Select's copy. Check ambiguous UUIDs, retractions, corrupt data, process interruption and stale pins against [PF1–PF3](../../docs/specs/durable-people-index.md).
+2. Compare [the shared page](../../evals/people-page.json) byte for byte with Photo Select's copy. Check ambiguous UUIDs, retractions, corrupt data, process interruption and stale pins against [PF1–PF4](../../docs/specs/durable-people-index.md).
 3. Run `npm run evals:people-performance`. Require the same corpus digest in two fresh processes, one source read each, 340 full pages and zero additional source reads. Report setup latency separately from warm page latency. Keep private records out of logs and screenshots.
+
+4. Run `npm run evals:people-filename`, then `BENCH_PHOTOS=170000 npm run evals:people-filename`. The synthetic server binds to an ephemeral loopback port. Check all 129 distinct bodies and the one cold and zero warm source stream counts. Report the 64-caller burst p95 separately from serial p95 and first use. Use `BENCH_ROOT` only for a trusted baseline checkout, since comparison mode disables the stream gate.
+5. Check all three [GET routes](../../backend/docs/people-by-filename.md) with the automated fixtures. Review a rename, removal, ambiguous alias and malformed source. After 60 seconds a GET can advance independently of a bulk reader. An explicit POST refresh updates both. Check the two digests and the last error before relying on a result.
+6. For production diagnosis, first establish whether Photo Select used bulk pages or logged a fallback. Keep names, filenames and payloads out of reports. Time completed groups separately. Leave an active selection and its service alone until a supervised handoff.
 
 ## Review a local metadata change
 

@@ -1,7 +1,7 @@
 import { createPeopleIndexService } from "../../services/people-index.js";
 
 const MAX_FILENAMES = 500;
-const service = createPeopleIndexService();
+export const peopleIndex = createPeopleIndexService();
 
 function sendError(res, error) {
   const status = error?.statusCode ?? 500;
@@ -39,7 +39,7 @@ export async function getPeopleByFilenames(req, res) {
   }
   try {
     return res.json(
-      await service.resolve(filenames, {
+      await peopleIndex.resolve(filenames, {
         refresh: req.body?.refresh ?? "verify",
         expectedCorpusSha256: req.body?.expectedCorpusSha256,
       }),
@@ -56,14 +56,14 @@ export async function getPeopleByFilenames(req, res) {
 }
 
 export function getPeopleIndexStatus(_req, res) {
-  return res.json({ data: service.status() });
+  return res.json({ data: peopleIndex.status() });
 }
 
 export async function refreshPeopleIndex(req, res) {
   const mode = req.body?.refresh ?? "verify";
   try {
-    await service.refresh({ mode });
-    return res.json({ data: service.status() });
+    await peopleIndex.refresh({ mode });
+    return res.json({ data: peopleIndex.status() });
   } catch (error) {
     console.error(
       "Error refreshing people index:",

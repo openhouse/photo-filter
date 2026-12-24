@@ -1,334 +1,143 @@
 import { jest } from "@jest/globals";
 import httpMocks from "node-mocks-http";
 import fs from "fs-extra";
-import path from "path";
-import { fileURLToPath } from "url";
+import os from "node:os";
+import path from "node:path";
 import { formatPreciseTimestamp } from "../../../utils/helpers.js";
-
-const mockCreateReadStream = jest.fn();
-const mockWithParser = jest.fn();
-
-jest.unstable_mockModule("node:fs", () => ({
-  createReadStream: mockCreateReadStream,
-}));
-
-jest.unstable_mockModule("stream-json/streamers/StreamArray.js", () => ({
-  __esModule: true,
-  default: {
-    withParser: mockWithParser,
-  },
-}));
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
-const { getPeopleByFilename } = await import(
-  "../../../controllers/api/filename-controller.js"
-);
-
-function createAsyncStream(items) {
-  return {
-    destroy: jest.fn(),
-    async *[Symbol.asyncIterator]() {
-      for (const value of items) {
-        yield { value };
-      }
-    },
-  };
-}
+import { createFilenameController } from "../../../controllers/api/filename-controller.js";
+import { createPeopleIndexService } from "../../../services/people-index.js";
 
 describe("getPeopleByFilename", () => {
-  let localRoot;
+  const date = "2025-05-30T23:35:13.160Z";
+  const exported = formatPreciseTimestamp(date) + "-_DSF7004.jpg";
+  const photo = {
+    date,
+    original_filename: "_DSF7004.jpg",
+    persons: ["Bob", "Alice"],
+  };
+  let root, source, index, listSources, handle;
 
-  beforeEach(() => {
-    mockCreateReadStream.mockReset();
-    mockWithParser.mockReset();
-    localRoot = path.join(__dirname, "..", "..", "__tmp-local__");
-    process.env.PF_LOCAL_ROOT = localRoot;
-  });
-
-  afterEach(() => {
-    jest.restoreAllMocks();
-    delete process.env.PF_LOCAL_ROOT;
-  });
-
-  it("returns person names when photo is found", async () => {
-    const date = "2025-05-30T23:35:13.160Z";
-    const ts = formatPreciseTimestamp(date);
-    const exported = `${ts}-_DSF7004.jpg`;
-
-    const req = httpMocks.createRequest({ params: { filename: exported } });
-    const res = httpMocks.createResponse();
-
-    jest.spyOn(fs, "pathExists").mockImplementation(async (targetPath) => {
-      if (targetPath === path.join(localRoot, "albums")) {
-        return true;
-      }
-      if (targetPath.includes(path.join("images", exported))) {
-        return true;
-      }
-      if (targetPath.endsWith(path.join("album1", "images", "photos.json"))) {
-        return true;
-      }
-      if (targetPath.endsWith(path.join("album1", "photos.json"))) {
-        return true;
-      }
-      if (targetPath === path.join(localRoot, "library", exported)) {
-        return true;
-      }
-      return false;
-    });
-
-    jest
-      .spyOn(fs, "readdir")
-      .mockResolvedValue([{ name: "album1", isDirectory: () => true }]);
-
-    const streamItems = [
+  beforeEach(async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), "pf-filename-controller-"));
+    source = path.join(root, "photos.json");
+    await fs.writeJson(source, [photo]);
+    listSources = jest.fn(async () => [
       {
-        original_filename: "_DSF7004.jpg",
-        date,
-        persons: ["Alice", "Bob"],
+        albumUUID: "album1",
+        absolutePath: source,
+        relativePath: "photos.json",
       },
-    ];
-
-    const parserToken = {};
-    mockWithParser.mockReturnValue(parserToken);
-    const stream = createAsyncStream(streamItems);
-    mockCreateReadStream.mockReturnValue({
-      pipe(transform) {
-        expect(transform).toBe(parserToken);
-        return stream;
-      },
-    });
-
-    await getPeopleByFilename(req, res);
-
-    expect(res.statusCode).toBe(200);
-    expect(["disk", "cache"]).toContain(res.getHeader("X-PF-Resolve"));
-    const data = res._getJSONData();
-    expect(data.filename).toBe(exported);
-    expect(data.people).toEqual(["Alice", "Bob"]);
-    expect(stream.destroy).toHaveBeenCalled();
+    ]);
+    index = createPeopleIndexService({ listSources });
+    handle = createFilenameController(index);
   });
 
-  it("returns person names when found via photos.json fallback", async () => {
-    const date = "2025-05-30T23:36:13.160Z";
-    const ts = formatPreciseTimestamp(date);
-    const exported = `${ts}-_DSF7004.jpg`;
+  afterEach(async () => fs.remove(root));
 
-    const req = httpMocks.createRequest({ params: { filename: exported } });
+  async function lookup(filename, query = false) {
+    const req = httpMocks.createRequest({
+      [query ? "query" : "params"]: { filename },
+    });
     const res = httpMocks.createResponse();
+    await handle(req, res);
+    return {
+      status: res.statusCode,
+      body: res._getJSONData(),
+      resolve: res.getHeader("X-PF-Resolve"),
+      reason: res.getHeader("X-PF-Miss-Reason"),
+    };
+  }
 
-    jest.spyOn(fs, "pathExists").mockImplementation(async (targetPath) => {
-      if (targetPath === path.join(localRoot, "albums")) {
-        return true;
-      }
-      if (targetPath.includes(path.join("images", exported))) {
-        return false;
-      }
-      if (targetPath.endsWith(path.join("album1", "images", "photos.json"))) {
-        return true;
-      }
-      if (targetPath.endsWith(path.join("album1", "photos.json"))) {
-        return true;
-      }
-      if (targetPath === path.join(localRoot, "library", exported)) {
-        return false;
-      }
-      return false;
+  it("shares one pass for query, path, absent images and unseen misses", async () => {
+    const first = await lookup(exported, true);
+    expect(first).toMatchObject({
+      status: 200,
+      resolve: "json",
+      body: { filename: exported, people: ["Alice", "Bob"] },
     });
-
-    jest
-      .spyOn(fs, "readdir")
-      .mockResolvedValue([{ name: "album1", isDirectory: () => true }]);
-
-    const streamItems = [
-      {
-        original_filename: "_DSF7004.jpg",
-        date,
-        persons: ["Alice", "Bob"],
-      },
-    ];
-
-    const parserToken = {};
-    mockWithParser.mockReturnValue(parserToken);
-    const stream = createAsyncStream(streamItems);
-    mockCreateReadStream.mockReturnValue({
-      pipe(transform) {
-        expect(transform).toBe(parserToken);
-        return stream;
-      },
+    await fs.remove(source);
+    expect(await lookup(exported)).toMatchObject({
+      resolve: "cache",
+      body: first.body,
     });
-
-    await getPeopleByFilename(req, res);
-
-    expect(res.statusCode).toBe(200);
-    expect(res.getHeader("X-PF-Resolve")).toBe("json");
-    const data = res._getJSONData();
-    expect(data.filename).toBe(exported);
-    expect(data.people).toEqual(["Alice", "Bob"]);
-    expect(stream.destroy).toHaveBeenCalled();
+    expect(await lookup("missing.jpg")).toEqual({
+      status: 200,
+      resolve: "miss",
+      reason: "json",
+      body: { filename: "missing.jpg", people: [] },
+    });
+    expect(listSources).toHaveBeenCalledTimes(1);
   });
 
-  it("prefers metadata basenames when they differ from recomputed values", async () => {
-    const exported = "20251104T002809000000Z-DSCF5169.jpg";
-    const req = httpMocks.createRequest({ params: { filename: exported } });
-    const res = httpMocks.createResponse();
-
-    jest.spyOn(fs, "pathExists").mockImplementation(async (targetPath) => {
-      if (targetPath === path.join(localRoot, "albums")) {
-        return true;
-      }
-      if (targetPath.includes(path.join("images", exported))) {
-        return false;
-      }
-      if (targetPath.endsWith(path.join("album1", "images", "photos.json"))) {
-        return true;
-      }
-      if (targetPath.endsWith(path.join("album1", "photos.json"))) {
-        return true;
-      }
-      if (targetPath === path.join(localRoot, "library", exported)) {
-        return false;
-      }
-      return false;
+  it("honors explicit basenames and refuses ambiguous camera aliases", async () => {
+    const filename = "different.jpg";
+    await fs.writeJson(source, [
+      { ...photo, file_basename: filename },
+      { ...photo, date: "2024-01-01T00:00:00.000Z", persons: ["Other"] },
+    ]);
+    expect((await lookup(filename)).body).toEqual({
+      filename,
+      people: ["Alice", "Bob"],
     });
-
-    jest
-      .spyOn(fs, "readdir")
-      .mockResolvedValue([{ name: "album1", isDirectory: () => true }]);
-
-    const streamItems = [
-      {
-        file_basename: exported,
-        original_filename: "_DSF7004.jpg",
-        date: "2020-01-01T00:00:00.000Z",
-        persons: ["Emily"],
-      },
-    ];
-
-    const parserToken = {};
-    mockWithParser.mockReturnValue(parserToken);
-    const stream = createAsyncStream(streamItems);
-    mockCreateReadStream.mockReturnValue({
-      pipe(transform) {
-        expect(transform).toBe(parserToken);
-        return stream;
-      },
+    expect((await lookup(exported)).body.people).toEqual(["Alice", "Bob"]);
+    expect(await lookup("other-_DSF7004.jpg")).toMatchObject({
+      status: 200,
+      resolve: "miss",
+      reason: "ambiguous",
+      body: { people: [] },
     });
-
-    await getPeopleByFilename(req, res);
-
-    expect(res.statusCode).toBe(200);
-    expect(res.getHeader("X-PF-Resolve")).toBe("json");
-    expect(res._getJSONData()).toEqual({ filename: exported, people: ["Emily"] });
-    expect(stream.destroy).toHaveBeenCalled();
   });
 
-  it("supports the query variant", async () => {
-    const date = "2025-05-30T23:35:13.160Z";
-    const ts = formatPreciseTimestamp(date);
-    const exported = `${ts}-_DSF7004.jpg`;
-
-    const req = httpMocks.createRequest({ query: { filename: exported } });
-    const res = httpMocks.createResponse();
-
-    jest.spyOn(fs, "pathExists").mockImplementation(async (targetPath) => {
-      if (targetPath === path.join(localRoot, "albums")) {
-        return true;
-      }
-      if (targetPath.includes(path.join("images", exported))) {
-        return true;
-      }
-      if (targetPath.endsWith(path.join("album1", "images", "photos.json"))) {
-        return true;
-      }
-      if (targetPath.endsWith(path.join("album1", "photos.json"))) {
-        return true;
-      }
-      if (targetPath === path.join(localRoot, "library", exported)) {
-        return true;
-      }
-      return false;
+  it("drops old positive and negative answers when a new edition is verified", async () => {
+    expect((await lookup(exported)).body.people).toEqual(["Alice", "Bob"]);
+    expect((await lookup("new.jpg")).resolve).toBe("miss");
+    await fs.writeJson(source, [
+      { ...photo, persons: [] },
+      { file_basename: "new.jpg", persons: ["New"] },
+    ]);
+    await index.refresh();
+    expect(await lookup(exported)).toMatchObject({
+      resolve: "json",
+      body: { people: [] },
     });
-
-    jest
-      .spyOn(fs, "readdir")
-      .mockResolvedValue([{ name: "album1", isDirectory: () => true }]);
-
-    const streamItems = [
-      {
-        original_filename: "_DSF7004.jpg",
-        date,
-        persons: ["Alice", "Bob"],
-      },
-    ];
-
-    const parserToken = {};
-    mockWithParser.mockReturnValue(parserToken);
-    const stream = createAsyncStream(streamItems);
-    mockCreateReadStream.mockReturnValue({
-      pipe(transform) {
-        expect(transform).toBe(parserToken);
-        return stream;
-      },
-    });
-
-    await getPeopleByFilename(req, res);
-
-    expect(res.statusCode).toBe(200);
-    expect(["cache", "disk"]).toContain(res.getHeader("X-PF-Resolve"));
-    expect(res._getJSONData()).toEqual({ filename: exported, people: ["Alice", "Bob"] });
+    expect((await lookup("new.jpg")).body.people).toEqual(["New"]);
+    expect(listSources).toHaveBeenCalledTimes(2);
   });
 
-  it("returns empty metadata when no photo matches", async () => {
-    const req = httpMocks.createRequest({ params: { filename: "notfound.jpg" } });
-    const res = httpMocks.createResponse();
-
-    jest.spyOn(fs, "pathExists").mockImplementation(async (targetPath) => {
-      if (targetPath === path.join(localRoot, "albums")) {
-        return true;
-      }
-      if (targetPath.endsWith(path.join("album1", "images", "photos.json"))) {
-        return true;
-      }
-      if (targetPath.endsWith(path.join("album1", "photos.json"))) {
-        return true;
-      }
-      return false;
+  it("distinguishes an uninitialized collection from malformed exports", async () => {
+    listSources.mockResolvedValueOnce([]);
+    expect(await lookup(exported)).toMatchObject({
+      status: 200,
+      resolve: "miss",
+      reason: "uninitialized",
+      body: { people: [] },
     });
-
-    jest
-      .spyOn(fs, "readdir")
-      .mockResolvedValue([{ name: "album1", isDirectory: () => true }]);
-
-    const parserToken = {};
-    mockWithParser.mockReturnValue(parserToken);
-    const stream = createAsyncStream([]);
-    mockCreateReadStream.mockReturnValue({
-      pipe(transform) {
-        expect(transform).toBe(parserToken);
-        return stream;
-      },
+    await fs.writeFile(source, "[");
+    await expect(index.refresh()).rejects.toThrow();
+    expect(await lookup(exported)).toMatchObject({
+      status: 500,
+      resolve: "error",
+      body: { errors: [{ detail: "Internal Server Error" }] },
     });
-
-    await getPeopleByFilename(req, res);
-
-    expect(res.statusCode).toBe(200);
-    expect(res.getHeader("X-PF-Resolve")).toBe("miss");
-    expect(res.getHeader("X-PF-Miss-Reason")).toBe("json");
-    expect(res._getJSONData()).toEqual({ filename: "notfound.jpg", people: [] });
-    expect(stream.destroy).toHaveBeenCalled();
   });
 
-  it("rejects unsafe filenames", async () => {
-    const req = httpMocks.createRequest({ params: { filename: "../evil.jpg" } });
-    const res = httpMocks.createResponse();
+  it("does not silently empty names when a previously available source disappears", async () => {
+    expect((await lookup(exported)).status).toBe(200);
+    listSources.mockResolvedValue([]);
+    await expect(index.refresh()).rejects.toThrow();
+    expect(await lookup(exported)).toMatchObject({
+      status: 500,
+      resolve: "error",
+    });
+  });
 
-    await getPeopleByFilename(req, res);
-
-    expect(res.statusCode).toBe(400);
-    expect(res._getJSONData().errors[0].detail).toBe("Invalid filename");
-    expect(res.getHeader("X-PF-Resolve")).toBe("invalid");
+  it("rejects unsafe or empty filenames before opening metadata", async () => {
+    for (const input of ["../evil.jpg", "a\\b.jpg", "bad\x00name", ""]) {
+      expect(await lookup(input)).toMatchObject({
+        status: 400,
+        resolve: "invalid",
+      });
+    }
+    expect(listSources).not.toHaveBeenCalled();
   });
 });

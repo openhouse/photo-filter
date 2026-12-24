@@ -260,6 +260,24 @@ describe("private durable generation", () => {
 
   afterEach(async () => fs.remove(root));
 
+  it("reuses a verified resident generation but still checks payload and source bytes", async () => {
+    const { verifyPeopleGeneration } = await import("../../services/people-cache.js");
+    const { snapshot } = await createPeopleIndexService(options).refresh();
+    const verify = () =>
+      verifyPeopleGeneration({
+        ...options,
+        dir: cacheDir,
+        schemaVersion: snapshot.schemaVersion,
+        resident: snapshot,
+      });
+    expect((await verify()).snapshot).toBe(snapshot);
+    await fs.writeFile(path.join(cacheDir, (await current()).file), "bad");
+    expect((await verify()).reused).toBe(false);
+    await fs.writeJson(source.absolutePath, [row("B")]);
+    expect(lookupPeopleInSnapshot((await verify()).snapshot, file).people).toEqual(["B"]);
+    expect(builds).toBe(3);
+  });
+
   it("recovers the exact result from private storage and skips parsing, even after a competing publication", async () => {
     const names = [file, "20990101T000000000000Z-test.jpg", "missing", "../bad"];
     const [first, second] = await Promise.all(

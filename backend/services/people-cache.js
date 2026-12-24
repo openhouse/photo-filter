@@ -67,7 +67,7 @@ function header(file, bytes, snapshot, sha256) {
   };
 }
 
-async function readGeneration(dir, schemaVersion) {
+async function readGeneration(dir, schemaVersion, resident) {
   try {
     const manifest = (await readPrivate(path.join(dir, "current.json"))).toString();
     const { file, format, resolver, schemaVersion: schema, size, sha256 } = JSON.parse(manifest);
@@ -81,6 +81,11 @@ async function readGeneration(dir, schemaVersion) {
       return;
     const bytes = await readPrivate(path.join(dir, file));
     if (bytes.length !== size || digest(bytes) !== sha256) return;
+    // Avoid allocating a second full set of maps during a timed verification.
+    // The payload, manifest and every active source still have to match.
+    if (resident && JSON.stringify(header(file, bytes, resident, sha256)) === manifest) {
+      return resident;
+    }
     const snapshot = deserialize(bytes);
     if (JSON.stringify(header(file, bytes, snapshot, sha256)) === manifest) return snapshot;
   } catch (err) {
@@ -158,7 +163,7 @@ async function stage(dir, snapshot) {
   };
 }
 
-export async function verifyPeopleGeneration({ dir, listSources, buildSnapshot, schemaVersion, force }) {
+export async function verifyPeopleGeneration({ dir, listSources, buildSnapshot, schemaVersion, force, resident }) {
   await mkdir(dir, { recursive: true, mode: 0o700 });
   validatePrivate(await lstat(dir), true);
   return withFile(
@@ -168,7 +173,7 @@ export async function verifyPeopleGeneration({ dir, listSources, buildSnapshot, 
       const waiting = performance.now();
       await lock(handle);
       const lockWaitMs = Math.round((performance.now() - waiting) * 100) / 100;
-      let disk = !force && (await readGeneration(dir, schemaVersion));
+      let disk = !force && (await readGeneration(dir, schemaVersion, resident));
       for (let attempt = 0; attempt < 3; attempt++) {
         const { ordered, stamp } = await census(listSources);
         const reused = Boolean(disk && (await matches(disk, ordered)));

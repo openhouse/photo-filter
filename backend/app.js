@@ -71,18 +71,7 @@ app.use("/data/albums", express.static(path.join(getLocalRoot(), "albums")));
 
 app.get("/images/:albumUUID/:imageName", createImagesMiddleware());
 
-// Query variant forwards to the same controller
-app.get("/api/people/by-filename", (req, res) => {
-  const { filename } = req.query;
-  if (!filename) {
-    res.set("X-PF-Resolve", "invalid");
-    return res
-      .status(400)
-      .json({ errors: [{ detail: "Filename is required" }] });
-  }
-  req.params = { ...(req.params || {}), filename: String(filename) };
-  return getPeopleByFilename(req, res);
-});
+app.get("/api/people/by-filename", getPeopleByFilename);
 
 app.use("/", routes);
 

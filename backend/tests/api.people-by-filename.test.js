@@ -155,6 +155,15 @@ describe("people-by-filename endpoint", () => {
     expect(res.body.errors[0].detail).toBe("Invalid filename");
   });
 
+  it("rejects non-scalar query inputs without caching private responses", async () => {
+    for (const query of ["filename=a&filename=b", "filename[person]=x"]) {
+      const res = await request(app).get("/api/people/by-filename?" + query);
+      expect(res.status).toBe(400);
+      expect(res.headers["x-pf-resolve"]).toBe("invalid");
+      expect(res.headers["cache-control"]).toContain("no-store");
+    }
+  });
+
   it("caches negative lookups", async () => {
     const missing = "20990101T000000000000Z-NOTREAL.jpg";
     const first = await request(app)
@@ -294,6 +303,32 @@ describe("people-by-filename endpoint", () => {
     expect(bulk.status).toBe(200);
     expect(bulk.body.data.map(({ filename, people }) => ({ filename, people })))
       .toEqual(legacy.map((response) => response.body));
+  });
+
+  it("publishes explicit refreshes to all three GET routes, including earlier misses", async () => {
+    const name = "new-frame.jpg";
+    const routes = [
+      "/api/people/by-filename/" + name,
+      "/api/people/by-filename?filename=" + name,
+      "/api/photos/by-filename/" + name + "/persons",
+    ];
+    const album = path.join(localRoot, "albums", "new-album", "images");
+    const refresh = () => request(app).post("/api/photos/people-index/refresh").send({});
+    const first = await request(app).get(routes[0]);
+    expect(first.headers["x-pf-resolve"]).toBe("miss");
+    await fs.ensureDir(album);
+    for (const people of [["A"], ["B"], []]) {
+      await fs.writeJson(path.join(album, "photos.json"), [{ file_basename: name, persons: people }]);
+      const refreshed = await refresh();
+      expect(refreshed.status).toBe(200);
+      expect(refreshed.body.data.filenameCorpusSha256).toBe(refreshed.body.data.corpusSha256);
+      for (const route of routes) {
+        const response = await request(app).get(route);
+        expect(response.body).toEqual({ filename: name, people });
+        expect(response.headers["cache-control"]).toContain("no-store");
+        expect(response.headers["x-pf-resolve"]).not.toBe("miss");
+      }
+    }
   });
 
   it("returns JSON 404 for unmatched api routes", async () => {

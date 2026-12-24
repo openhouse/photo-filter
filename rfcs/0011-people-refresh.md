@@ -40,7 +40,7 @@ cannot establish a person's identity, consent or iCloud freshness. It
 leaves original media, album exports and earlier selections intact.
 New or removed assets still require the album export workflow.
 
-The next bulk verification incorporates the edition. On source drift,
+The next verification incorporates the edition for both single and bulk lookups. An automatic single-file verification leaves the last bulk pin intact. On source drift,
 preview again. On corruption, preserve the evidence and restore a verified
 private backup. Reviewing changes in Photo Select never starts a paid run.
 

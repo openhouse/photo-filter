@@ -27,9 +27,8 @@ Notes:
 
 - Query variant supported: `GET /api/people/by-filename?filename=...`.
 - Filenames must be percent-encoded in the URL; Express decodes automatically.
-- Responses report `X-PF-Resolve: cache|disk|json|miss|invalid|error` for debugging and to surface cache hits. When the photo cannot be located the API also emits `X-PF-Miss-Reason` (`cache`, `disk`, `json`, or `uninitialized`).
-- Lookups stream `<album>/photos.json` to rebuild filenames and merge Apple Photos person fields (no ML scene labels) when exported images are missing.
-- Cache TTLs and sizes can be tuned with `PF_FILENAME_CACHE_TTL_MS`, `PF_FILENAME_CACHE_MAX`, `PF_PERSONS_CACHE_TTL_MS`, and `PF_PERSONS_CACHE_MAX`.
+- All three routes use the [verified people index](docs/people-by-filename.md). A first request can build the index. Subsequent hits and misses need no album scans during the 60-second interval.
+- Reviewed changes appear at the next verification. Check `X-PF-Resolve` and `X-PF-Miss-Reason` to distinguish an ambiguous result, unknown filename and uninitialized collection. A failed refresh blocks stale answers.
 - Legacy compatibility: `/api/photos/by-filename/:filename/persons` continues to resolve to the same controller.
 
 Example:

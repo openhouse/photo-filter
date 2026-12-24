@@ -6,11 +6,12 @@
 
 - `GET /api/people/by-filename/:filename`
 - `GET /api/people/by-filename?filename=...`
+- `GET /api/photos/by-filename/:filename/persons`
 - `POST /api/photos/by-filenames/persons` (up to 500 filenames)
 - `GET /api/photos/people-index/status`
 - `POST /api/photos/people-index/refresh`
 
-Both routes expect URL-encoded filenames. The server decodes path and query parameters automatically.
+The three single-file routes expect URL-encoded filenames. The server decodes path and query parameters automatically.
 
 ## Responses
 
@@ -24,17 +25,18 @@ All `/api/*` responses are JSON and include `Content-Type: application/json`.
 
 ## Notes
 
-- During long exports the physical image may not exist yet. The controller falls back to streaming each album’s `photos.json` to rebuild the exported filename and still resolve people.
-- Explicit exported basenames take priority. When metadata only has a generic camera filename, the controller derives and prefers the timestamped semantic export name so a reused original name cannot shadow a different photograph.
-- Person names come exclusively from Apple Photos metadata (`persons`, `persons_full`, `face_names`, `faceInfo[].name`). Scene labels such as “Outdoor” or “Building” are excluded.
-- Responses include an `X-PF-Resolve` header describing where the result came from (`cache`, `disk`, `json`, `miss`, `invalid`, or `error`). On cache misses the response also includes `X-PF-Miss-Reason` to indicate which lookup path failed (`cache`, `disk`, `json`, or `uninitialized`).
-- The controller streams `photos.json` to keep memory use bounded and relies on lightweight caches, per-album locks, and a short-lived negative cache for misses.
+- The first GET verifies all active album metadata unless an earlier GET or POST has already done so within 60 seconds. A burst shares that verification. The next GET after expiry waits for one fresh check. The timer runs from successful verification and reads never extend it.
+- All three GET routes consult the same verified index as bulk requests. They no longer probe image files. Explicit and generated basenames work even before an image lands on disk. A unique camera-name alias resolves only after an exact lookup misses. Repeated album copies share names. A conflicting known asset ID or an ambiguous alias returns no names.
+- People come from `persons`, `persons_full`, `face_names` and `faceInfo[].name`. Scene labels stay out. A reviewed correction replaces the labels for its asset, including an empty list for a withdrawal. The service never reads Apple Photos directly.
+- `X-PF-Resolve` is `json` on a first indexed hit, `cache` on a recent repeat, `miss` when unresolved, `invalid` on bad input and `error` on verification failure. A repeat marker covers up to 2,000 successful keys per corpus. It stores no labels. The older `disk` value is retired.
+- On HTTP 200 misses, `X-PF-Miss-Reason` is `json`, `ambiguous` or `uninitialized` (no sources before the first successful load). A known record with zero labels is a hit. A missing collection after successful use, invalid source or damaged correction returns a generic 500. A failed check blocks GET answers for one second before another attempt. An explicit refresh can retry immediately.
+- The server reports `filenameVerifiedAt` and `filenameCorpusSha256` separately from the bulk edition at `GET /api/photos/people-index/status`. The last successful digest can remain after an error. Inspect `lastRefreshError` as well. Automatic GET verification leaves existing bulk pins intact. An explicit successful verification updates both views.
 - The bulk route builds one content-addressed snapshot of every active `photos.json`, then resolves the request without rescanning per filename. Later chunks can use `refresh: "snapshot"` with `expectedCorpusSha256` to pin one revision.
 - A matching corpus hash proves that the index matches its `photos.json` inputs. It does not prove those exports match the current Apple Photos library; `sourceFreshness` remains `unknown` until the export layer supplies an upstream revision.
 - Use `POST /api/photos/people-index/refresh` with `{ "refresh": "force" }` when a collaborator suspects stale derived data. Refresh is atomic: a failed candidate never replaces the last complete snapshot.
 - Set `PF_PEOPLE_METADATA_ROOT` when an isolated worktree or deployment must read the canonical local metadata tree from a different absolute root. Absolute roots do not enter the corpus hash.
 - If no active `photos.json` sources are found, refresh returns `503 PEOPLE_INDEX_NO_SOURCES`; it never publishes a valid-looking empty index.
-- Cache TTLs and sizes can be tuned with the `PF_FILENAME_CACHE_TTL_MS`, `PF_FILENAME_CACHE_MAX`, `PF_PERSONS_CACHE_TTL_MS`, and `PF_PERSONS_CACHE_MAX` environment variables.
+- The old per-filename and per-person TTL and disk-probe settings no longer govern these routes. Use `npm run evals:people-filename` in the repository root for an isolated benchmark.
 - Run `./scripts/smoke-people-by-filename.sh "<filename>"` to exercise both path and query variants locally.
 
 ## Examples

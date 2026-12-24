@@ -1,6 +1,6 @@
 # Refresh people metadata by asset UUID
 
-This operator action updates the **bulk people index** from Apple Photos. It leaves original images, exported album files, album membership, existing Photo Select snapshots and the legacy single-file reader unchanged. The scope is the set of assets already present in active album metadata. Use the existing export workflow for new, removed or moved assets.
+This operator action updates the **people index** from Apple Photos. Verified changes reach both bulk and [single-file readers](durable-people-index.md#pf4--single-filename-lookups). Original images, exported album files, album membership and existing Photo Select snapshots stay unchanged. The scope is the set of assets already present in active album metadata. Use the existing export workflow for new, removed or moved assets.
 
 ## Preview and apply
 
