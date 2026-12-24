@@ -23,4 +23,8 @@ Only run this section for a requested library operation. Confirm the intended st
 
 ## Recover
 
+If source validation fails, check the local export against [PF1](../../docs/specs/durable-people-index.md). Preserve the rejected source for review and regenerate it from verified data. Never substitute empty arrays for malformed fields. Verify again before preparing a new correction plan.
+
 On publication failure keep previous snapshots and evidence. A bad cache payload triggers a rebuild. For memory-only operation set `PF_PEOPLE_DISK_CACHE=0` before a planned backend restart. This preserves corrections. On a stale correction file repeat preview and review. If activated corrections are missing or corrupt, preserve the `.people-sync-required` marker and restore a verified private backup. A refresh grants no permission to resubmit photographs.
+
+From a trusted Photo Select checkout with installed dependencies, run `npm run evals:people-http -- /path/to/photo-filter`. It uses loopback, a temporary synthetic library and both real services. A withdrawal must clear a tag in the new selection, preserve the older snapshot offline and leave both exports unchanged.

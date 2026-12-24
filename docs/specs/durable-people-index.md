@@ -9,6 +9,7 @@ The [bulk service](../../backend/services/people-index.js) implements [RFC 0010]
 3. Recheck all source bytes before reuse even if timestamps match. A valid disk image cannot establish availability of the sources. Rebuild a corrupt payload. Force must parse even when a verification is running. Serialize writers with an OS file lock and coalesce equivalent work.
 4. The [disk writer](../../backend/services/people-cache.js) flushes and verifies the new payload and temporary manifest in the same directory, renames the manifest to `current.json` and syncs the parent. Ignore incomplete generations. Readers retain a private immutable view. On failure preserve earlier verified answers for pinned reads.
 5. Include the correction file in the digest and source count when active. Refuse stale or corrupt corrections. The [refresh operation](../../rfcs/0011-people-refresh.md) updates only the bulk view. `PF_PEOPLE_DISK_CACHE=0` selects in-memory operation while retaining the correction policy.
+6. Resolver v3 reparses earlier disk generations. When present, `persons`, `persons_full` and `face_names` must be arrays of nonblank strings or null placeholders. The optional `faceInfo` array accepts nulls and face records with optional names under the same rule. Reject malformed labels with `PEOPLE_INDEX_INVALID_SOURCE` before bulk publication or preparation of a name update. Preserve the last valid pinned page.
 
 ## PF2 · Wire agreement
 
@@ -30,3 +31,5 @@ GET `/api/photos/people-index/status` reports `storage`, `refreshing`, `verified
 Run the [operator checks](../../skills/verify-people-index/SKILL.md). Exercise abrupt termination before and after publication, concurrent readers, same-size edits with restored timestamps, corruption, missing sources, prior pins, stale corrections and legacy HTTP clients. Require no mixed page and no promotion of partial work.
 
 Run `npm run evals:people-performance`. In two fresh processes require the same 170,000 synthetic answers, one source read each and 340 pages without further source reads. Compare setup time, warm page latency, process CPU, peak memory and writer lock wait separately. [Recorded timings](../../wiki/people-index.md) establish a service baseline. Measure production decisions per hour independently.
+
+A malformed JSON document must return `PEOPLE_INDEX_INVALID_SOURCE`. The consumer can then stop for operator review. A valid prior edition remains usable by pinned readers. Check a malformed record and a syntax error separately.

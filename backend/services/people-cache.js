@@ -7,7 +7,7 @@ import { deserialize, serialize } from "node:v8";
 import { lock } from "../storage/native.js";
 
 const FORMAT = "photo-filter-people-cache-v2";
-const RESOLVER = "filename-asset-id-v2:" + process.versions.icu + ":" + Intl.Collator().resolvedOptions().locale;
+const RESOLVER = "filename-validated-labels-v3:" + process.versions.icu + ":" + Intl.Collator().resolvedOptions().locale;
 const GENERATION = /^index-[a-f0-9-]{36}\.bin$/;
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 

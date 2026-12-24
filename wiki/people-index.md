@@ -13,6 +13,8 @@ relations:
 
 In the [shared example](../evals/people-page.json), the second lookup uses a unique filename alias. Both of the first two records name Robin. The third exists and has no names. If the third vanished from the export, the lookup would be missing. Those are different outcomes.
 
+A malformed name field stops verification and the correction preview. For example, `"persons": "Robin"` needs a corrected export. Treating it as an empty list would silently remove a person from consideration. Existing pinned readers keep their earlier verified answers.
+
 [Durable verification](../rfcs/0010-durable-people-index.md) checks the export bytes and any published corrections. [Name refresh](../rfcs/0011-people-refresh.md) reads the local Photos library only when the operator requests it. A correction to one asset can change the answer in several albums. A tentative label remains tentative.
 
 ```mermaid
@@ -36,11 +38,13 @@ One [synthetic benchmark](../backend/scripts/evaluate-people-cache.mjs) on Node 
 
 | Setup | Verification and setup | Median page | 95th percentile page | Peak process memory |
 | --- | ---: | ---: | ---: | ---: |
-| Parse and publish | 1,304.65 ms | 0.28 ms | 0.47 ms | 442.36 MiB |
-| Verify and reuse disk | 323.43 ms | 0.29 ms | 0.39 ms | 289.44 MiB |
+| Parse and publish | 1,416.51 ms | 0.26 ms | 0.40 ms | 434.84 MiB |
+| Verify and reuse disk | 330.17 ms | 0.28 ms | 0.38 ms | 289.97 MiB |
 
 These measurements cover service calls on a single synthetic album. They exclude HTTP, a live Photos library, model execution and filing. The [service tests](../backend/tests/services/people-index.test.js) exercise interrupted publication, conflicting asset IDs and recovery. The [refresh tests](../evals/people-refresh.test.mjs) use a simulated library. Real changes still need local review. Upstream freshness remains unknown.
 
 ## Follow a change
 
 Use the [operator guide](../skills/verify-people-index/SKILL.md) with the [index](../docs/specs/durable-people-index.md) and [refresh](../docs/specs/people-refresh.md) criteria. Photo Select preserves what a [selection](https://github.com/openhouse/photo-select/blob/feature/open-weights/docs/rfcs/0022-selection-people-snapshot.md) received. A later [review](https://github.com/openhouse/photo-select/blob/feature/open-weights/docs/rfcs/0023-people-review.md) can flag affected decisions without resubmitting work.
+
+The [paired HTTP test](https://github.com/openhouse/photo-select/blob/feature/open-weights/evals/people-http.mjs) uses two copies of a synthetic asset. A reviewed withdrawal reaches a new selection while an earlier selection can reopen its original labels offline.

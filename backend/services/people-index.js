@@ -40,6 +40,24 @@ function normalizeRelativePath(value) {
   return String(value).split(path.sep).join("/").normalize("NFC");
 }
 
+// The legacy reader tolerates missing fields and unnamed faces. Validate
+// actual labels before extractPersons can drop or stringify bad data.
+function validLabel(value) {
+  return value == null || (typeof value === "string" && value.trim().length > 0);
+}
+
+function validPhotoRecord(row) {
+  if (!row || typeof row !== "object" || Array.isArray(row)) return false;
+  for (const names of [row.persons, row.persons_full, row.face_names]) {
+    if (names !== undefined && (!Array.isArray(names) || !names.every(validLabel))) return false;
+  }
+  return row.faceInfo === undefined || (
+    Array.isArray(row.faceInfo) && row.faceInfo.every((face) =>
+      face === null || (typeof face === "object" && !Array.isArray(face) && validLabel(face.name)),
+    )
+  );
+}
+
 export async function scanSource(source, openSource, onPhoto) {
   const hash = crypto.createHash("sha256");
   const tap = new Transform({
@@ -52,7 +70,7 @@ export async function scanSource(source, openSource, onPhoto) {
     objectMode: true,
     write({ value }, _encoding, done) {
       try {
-        if (!value || typeof value !== "object" || Array.isArray(value)) {
+        if (!validPhotoRecord(value)) {
           throw indexError(
             "PEOPLE_INDEX_INVALID_SOURCE",
             "Invalid photo metadata record",
@@ -65,12 +83,16 @@ export async function scanSource(source, openSource, onPhoto) {
       done();
     },
   });
-  await pipeline(
-    openSource(source.absolutePath),
-    tap,
-    StreamArray.withParser(),
-    sink,
-  );
+  try {
+    await pipeline(openSource(source.absolutePath), tap, StreamArray.withParser(), sink);
+  } catch (error) {
+    // stream-json reports structural and syntax errors without an error code.
+    // Transport and storage failures retain their own retry semantics.
+    if (!error.code && /^(Parser |Top-level object should be an array)/.test(error.message)) {
+      throw indexError("PEOPLE_INDEX_INVALID_SOURCE", "Invalid photo metadata JSON");
+    }
+    throw error;
+  }
   return hash.digest("hex");
 }
 

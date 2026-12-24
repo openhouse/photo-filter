@@ -169,7 +169,7 @@ describe("content-addressed people index", () => {
     );
     await fs.writeFile(source.absolutePath, "not json", "utf8");
 
-    await expect(service.refresh({ mode: "force" })).rejects.toThrow();
+    await expect(service.refresh({ mode: "force" })).rejects.toMatchObject({ code: "PEOPLE_INDEX_INVALID_SOURCE" });
     expect(service.status().corpusSha256).toBe(initial.meta.corpusSha256);
     expect(service.status().lastRefreshError).toBeTruthy();
   });

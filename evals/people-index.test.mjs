@@ -1,4 +1,4 @@
-// RFC 0010 baseline. Exercises the in-memory service. Durable recovery remains proposed.
+// RFC 0010 baseline. Exercises the in-memory service. Disk recovery is exercised in the backend service tests.
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
 import test from "node:test";

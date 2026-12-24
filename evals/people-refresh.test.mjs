@@ -263,3 +263,52 @@ test("an interrupted activation remains held and is never published over an exis
   await fs.mkdir(path.join(root,'.people-sync'),{mode:0o700});
   await assert.rejects(lookup(),/PEOPLE_SYNC_MISSING/);
 });
+
+test("malformed names cannot replace verified tags or seed a synchronization preview", async (t) => {
+  const { root, files, sync } = await fixture(t, [[source]]);
+  const service = createPeopleIndexService({ cacheDir: path.join(root, "cache") });
+  const first = await service.resolve(["one.jpg"]);
+  const pin = { refresh: "snapshot", expectedCorpusSha256: first.meta.corpusSha256 };
+  const invalid = { code: "PEOPLE_INDEX_INVALID_SOURCE" };
+  for (const bad of [
+    { persons: "Ada" },
+    { persons_full: [{ name: "Ada" }] },
+    { face_names: [1] },
+    { face_names: ["  "] },
+    { faceInfo: { name: "Ada" } },
+    { faceInfo: ["Ada"] },
+    { faceInfo: [{ name: { text: "Ada" } }] },
+  ]) {
+    await fs.writeFile(files[0], JSON.stringify([{ ...source, ...bad }]));
+    await assert.rejects(service.resolve(["one.jpg"]), invalid);
+    await assert.rejects(sync(), invalid);
+    assert.deepEqual((await service.resolve(["one.jpg"], pin)).data[0].people, ["Old"]);
+  }
+});
+
+test("absent tags, unnamed faces, labels and repeated names retain their original meaning", async (t) => {
+  const { lookup, files } = await fixture(t, [[{
+    ...source,
+    persons: [null, "Ada", "Ada"],
+    persons_full: ["Bea"],
+    face_names: ["Bea"],
+    faceInfo: [null, {}, { name: null }, { name: "Cara (tentative)" }],
+  }]]);
+  const names = ["Ada", "Bea", "Cara (tentative)"];
+  assert.deepEqual(await lookup(), [names, names]);
+  await fs.writeFile(files[0], JSON.stringify([{ ...source, persons: undefined }]));
+  assert.deepEqual(await lookup(), [[], []]);
+});
+
+test("an index saved before label validation must be parsed again", async (t) => {
+  const { root } = await fixture(t, [[source]]);
+  const cacheDir = path.join(root, "cache");
+  const file = path.join(cacheDir, "current.json");
+  await createPeopleIndexService({ cacheDir }).refresh();
+  const old = JSON.parse(await fs.readFile(file));
+  old.resolver = "filename-asset-id-v2:" + process.versions.icu + ":" + Intl.Collator().resolvedOptions().locale;
+  await fs.writeFile(file, JSON.stringify(old));
+  const restored = createPeopleIndexService({ cacheDir });
+  await restored.refresh();
+  assert.equal(restored.status().lastVerification, "parsed");
+});
